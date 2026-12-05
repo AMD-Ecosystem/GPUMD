@@ -19,9 +19,7 @@ Major contributors:
 ------------------------------------------------------------------------------*/
 
 #pragma once
-#ifdef __HIPCC__
-#include <hip/hip_runtime.h>
-#endif
+#include "utilities/gpu_macro.cuh"
 #include <cmath>
 
 struct Spin_Wall {
