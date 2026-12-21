@@ -16,12 +16,6 @@
 CC = nvcc
 CUDA_ARCH=-arch=sm_60
 WARN_FLAGS = -Wall -Wextra
-WARN_FLAGS += -Wno-sign-compare -Wno-unused-parameter
-WARN_FLAGS += -Wnull-dereference -Wstringop-overflow -Wstringop-truncation -Wrestrict
-WARN_FLAGS += -Wduplicated-cond -Wduplicated-branches -Wlogical-op
-WARN_FLAGS += -Wsequence-point -Wswitch-default
-WARN_FLAGS += -Wcast-align -Wcast-qual -Wvla
-WARN_FLAGS += -Wformat -Wformat-security -Wformat-overflow -Wformat-truncation
 ifdef OS # For Windows with the cl.exe compiler
 CFLAGS = -O3 $(CUDA_ARCH)
 # nvcc supports -MMD only on Linux.
@@ -45,7 +39,22 @@ NEP_LIBS =
 GNEP_LIBS =
 ifndef OS
 LIBS += -lpthread
-NEP_LIBS += -ldl
+NEP_NVRTC_SUPPORTED := $(shell \
+    version=$$($(CC) --version 2>/dev/null) || exit 1; \
+    set -f; set -- $$version; \
+    while [ -n "$$2" ] && [ "$$1" != release ]; do shift; done; \
+    IFS=.,; set -- $$2; \
+    case "$$1.$$2" in (.*|*.|*[!0-9.]*) exit 1;; esac; \
+    if [ "$$1" -gt 11 ] || { [ "$$1" -eq 11 ] && [ "$$2" -ge 5 ]; }; then echo yes; fi)
+ifeq ($(NEP_NVRTC_SUPPORTED),yes)
+NEP_CUDA_BIN := $(shell dirname "$$(readlink -f "$$(command -v $(firstword $(CC)))")")
+NEP_LIBS += -L"$(NEP_CUDA_BIN)/../lib64" -L"$(NEP_CUDA_BIN)/../lib64/stubs" \
+            -lnvrtc_static -lnvrtc-builtins_static -lnvptxcompiler_static -lcuda -lpthread -ldl -lrt
+NEP_JIT_MANIFEST := main_nep/common/nep_jit_sources.txt
+NEP_JIT_GENERATOR := nep_jit_embed
+NEP_JIT_FILES := $(shell cat $(NEP_JIT_MANIFEST))
+NEP_JIT_HEADER := nep_jit_sources_generated.cuh
+endif
 GNEP_LIBS += -lpthread
 endif
 
@@ -145,6 +154,17 @@ $(OBJECTS): %.o: %.cu
 	$(CC) $(CFLAGS) $(INC) $(DEPFLAGS) -c $< -o $@
 endif
 
+# Generate the embedded source header before compiling the NVRTC translation unit.
+ifndef OS
+ifeq ($(NEP_NVRTC_SUPPORTED),yes)
+main_nep/common/nep_compile.o: $(NEP_JIT_HEADER)
+$(NEP_JIT_GENERATOR): main_nep/common/embed_nep_jit.cpp
+	$(CXX) $(CXXFLAGS) -std=c++14 -O2 $< -o $@
+$(NEP_JIT_HEADER): $(NEP_JIT_GENERATOR) $(NEP_JIT_MANIFEST) $(NEP_JIT_FILES)
+	./$(NEP_JIT_GENERATOR) . $(NEP_JIT_MANIFEST) $@
+endif
+endif
+
 # Rebuild objects whose dependency files are missing, including older builds.
 $(foreach obj,$(OBJECTS),$(if $(wildcard $(basename $(obj)).d),,$(obj))): FORCE
 
@@ -162,5 +182,5 @@ clean:
 ifdef OS
 	del /s *.obj *.d *.exp *.lib *.exe
 else
-	rm -f */*.o */*/*.o */*.d */*/*.d gpumd nep gnep nesk
+	rm -f */*.o */*/*.o */*.d */*/*.d gpumd nep gnep nesk nep_jit_embed nep_jit_sources_generated.cuh
 endif

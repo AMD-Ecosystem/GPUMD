@@ -25,30 +25,25 @@ Major contributors:
 ------------------------------------------------------------------------------*/
 
 #include "compute_heat.cuh"
+#include "hnemd_force.cuh"
 #include "hnemdec_kappa.cuh"
 #include "integrate/integrate.cuh"
 #include "utilities/common.cuh"
 #include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
 #include "utilities/read_file.cuh"
+#include <cmath>
 #include <vector>
 
 #define NUM_OF_HEAT_COMPONENTS 3
-#define FILE_NAME_LENGTH 200
 
 void HNEMDEC::pre_run(
-  const int number_of_steps,
-  const double time_step,
-  Integrate& integrate,
-  std::vector<Group>& group,
-  Atom& atom,
-  Box& box,
-  Force& force)
+  const int, const double, Integrate& integrate, std::vector<Group>&, Atom& atom, Box&, Force&)
 {
   if (compute == -1)
     return;
 
-  number_of_types = atom.cpu_type_size.size();
+  number_of_types = atom.type_symbols.size();
   if (compute > number_of_types) {
     PRINT_INPUT_ERROR("compute for HNEMDEC should be an integer between 0 and number_of_types.\n");
   }
@@ -92,15 +87,22 @@ void HNEMDEC::pre_run(
     FACTOR = 1.0;
   } else {
     const int element_index = compute - 1;
-    std::vector<double> cpu_coefficient(number_of_types, 0.0);
-    cpu_coefficient[element_index] = double(N) / atom.cpu_type_size[element_index];
-
+    const double element_mass = atom.cpu_type_size[element_index] * cpu_mass_type[element_index];
     double partial_mass = 0.0;
     for (int i = 0; i < number_of_types; i++) {
       if (i != element_index) {
         partial_mass += cpu_mass_type[i] * atom.cpu_type_size[i];
       }
     }
+    if (
+      !std::isfinite(element_mass) || element_mass <= 0.0 || !std::isfinite(partial_mass) ||
+      partial_mass <= 0.0) {
+      PRINT_INPUT_ERROR("HNEMDEC mass flow requires positive finite masses for the selected type "
+                        "and the remaining types.");
+    }
+
+    std::vector<double> cpu_coefficient(number_of_types, 0.0);
+    cpu_coefficient[element_index] = double(N) / atom.cpu_type_size[element_index];
     for (int i = 0; i < number_of_types; i++) {
       if (i != element_index) {
         cpu_coefficient[i] = -1.0 * N * cpu_mass_type[i] / partial_mass;
@@ -110,8 +112,7 @@ void HNEMDEC::pre_run(
     coefficient_.resize(number_of_types);
     coefficient_.copy_from_host(cpu_coefficient.data());
 
-    FACTOR = N * (1.0 / partial_mass +
-                  1.0 / (atom.cpu_type_size[element_index] * cpu_mass_type[element_index]));
+    FACTOR = N * (1.0 / partial_mass + 1.0 / element_mass);
     FACTOR = 1.0 / FACTOR;
   }
 }
@@ -314,13 +315,7 @@ static __global__ void gpu_sum_heat_and_diffusion(
 }
 
 void HNEMDEC::post_force(
-  const int step,
-  const double time_step,
-  Integrate& integrate,
-  std::vector<Group>& group,
-  Atom& atom,
-  Box& box,
-  Force& force)
+  const int, const double, Integrate&, std::vector<Group>&, Atom& atom, Box&, Force&)
 {
   if (compute == -1)
     return;
@@ -382,27 +377,25 @@ void HNEMDEC::post_force(
       atom.force_per_atom.data(),
       atom.force_per_atom.data() + N,
       atom.force_per_atom.data() + 2 * N);
+    GPU_CHECK_KERNEL
   }
 }
 
 void HNEMDEC::end_of_step(
-  const int number_of_steps,
-  int step,
-  const int fixed_group,
-  const int move_group,
-  const double global_time,
-  const double temperature,
+  const int,
+  const int step,
+  const double,
   Integrate& integrate,
-  Box& box,
-  std::vector<Group>& group,
-  GPU_Vector<double>& thermo,
+  std::vector<Group>&,
   Atom& atom,
-  Force& force)
+  Box& box,
+  GPU_Vector<double>&,
+  Force&)
 {
   if (compute == -1)
     return;
   const int output_flag = ((step + 1) % output_interval == 0);
-  step %= output_interval;
+  const int sample_step = step % output_interval;
 
   const int N = atom.number_of_atoms;
 
@@ -415,7 +408,7 @@ void HNEMDEC::end_of_step(
 
   gpu_sum_heat_and_diffusion<<<NUM_OF_HEAT_COMPONENTS + NUM_OF_DIFFUSION_COMPONENTS, 1024>>>(
     N,
-    step,
+    sample_step,
     atom.type.data(),
     mass_type.data(),
     atom.velocity_per_atom.data(),
@@ -447,7 +440,8 @@ void HNEMDEC::end_of_step(
       }
     }
 
-    double volume = box.get_volume();
+    const double temperature = integrate.get_temperature2();
+    const double volume = box.get_volume();
     double factor1 = 0;
     double factor2 = 0;
     if (compute == 0) {
@@ -477,16 +471,7 @@ void HNEMDEC::end_of_step(
   }
 }
 
-void HNEMDEC::post_run(
-  Atom& atom,
-  Box& box,
-  Integrate& integrate,
-  const int number_of_steps,
-  const double time_step,
-  const double temperature)
-{
-  compute = -1;
-}
+void HNEMDEC::post_run(const int, const double, Integrate&, Atom&, Box&) { compute = -1; }
 
 HNEMDEC::HNEMDEC(const std::vector<std::string>& tokens)
 {
@@ -546,8 +531,5 @@ void HNEMDEC::parse(const std::vector<std::string>& tokens)
   }
 
   // magnitude of the vector
-  fe = fe_x * fe_x;
-  fe += fe_y * fe_y;
-  fe += fe_z * fe_z;
-  fe = sqrt(fe);
+  fe = get_hnemd_field_magnitude(fe_x, fe_y, fe_z);
 }

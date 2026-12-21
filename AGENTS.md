@@ -115,6 +115,7 @@ unsupported keywords.
 
 ## Code style and GPU work
 
+- Do not use lambda expressions in C++ or CUDA code.
 - Follow neighboring code. Use clang-format 19 with the repository's
   [.clang-format](.clang-format) configuration. For every PR, format all added
   or modified C++/CUDA source and header files in full, and add contributor
@@ -139,6 +140,9 @@ unsupported keywords.
   read successfully. For malformed or truncated input, identify the input file
   and the affected field or record in the diagnostic.
 - Keep mutable state in the owning object and make members private by default.
+  Give private and protected data members a trailing underscore, as in
+  `GPU_Vector::size_`. Use ordinary names for public fields, parameters, and
+  local variables.
   Keep helper types and functions used only by one class private to that class
   where practical. Keep file-local kernels and helpers `static` or in an
   anonymous namespace. Do not wrap internal implementation in a named namespace.
@@ -168,16 +172,21 @@ they do not require rebuilding executables.
 
 | Area | Instructions |
 | --- | --- |
-| GPUMD/NEP differential regression | [tests_regression/README.md](tests_regression/README.md) |
-| NeSK differential regression | [tests_regression/nesk/README.md](tests_regression/nesk/README.md) |
-| Pytest integration and numerical checks | [tests_pytest/README.md](tests_pytest/README.md) |
-| Spin model, training, runtime, and integration checks | [tests_pytest/SPIN_VALIDATION.md](tests_pytest/SPIN_VALIDATION.md) |
+| GPUMD/NEP differential regression | [tests/regression/README.md](tests/regression/README.md) |
+| NeSK differential regression | [tests/regression/nesk/README.md](tests/regression/nesk/README.md) |
+| Pytest integration and numerical checks | [tests/pytest/README.md](tests/pytest/README.md) |
+| Spin model, training, runtime, and integration checks | [tests/pytest/SPIN_VALIDATION.md](tests/pytest/SPIN_VALIDATION.md) |
 
 For source changes covered by GPUMD/NEP regression, follow its `full` acceptance
 contract; a focused subset does not replace the full run. The NeSK suite runs
 separately. Add or update a focused test for a new feature or bug fix, using
 physical expectations, an independent formula, or an accepted baseline.
 
+Keep differential regression and single-version correctness tests separate.
+Run both for complete release validation. Reuse shared read-only fixtures and
+`tests/common/` checks; do not make correctness tests depend on regression
+manifest execution. Use ASE/calorine where they simplify setup or validate
+public Python interfaces, without hiding native input/output and error behavior.
 Test behavior primarily through the executables and their public inputs and
 outputs. Test public model-file interfaces directly where appropriate.
 Do not expose internal state or add `friend` declarations or accessors solely
@@ -186,17 +195,8 @@ for tests.
 Build baseline and candidate executables with matching toolchains, backends,
 architectures, and flags. Follow each suite's reproducibility requirements,
 including `-DDEBUG` for NEP differential training tests. Preserve the baseline
-and its matching source tree. Do not regenerate reference outputs from the
-candidate implementation or relax tolerances just to make a failure pass.
-
-When changing `nep` evaluation code that supports runtime specialization,
-compare native and specialized kernels on Linux with CUDA using identical
-parameters and descriptor scalers. Confirm that the specialized kernels
-compiled and loaded. Keep the matching source tree available. If needed,
-use `GPUMD_SRC` to select its `src/` directory and `CUDACXX` to select the
-CUDA compiler.
-Use fixed seeds for training comparisons and inspect physical predictions as
-well as losses: small floating-point changes can alter population ranking.
+executable and record its source revision. Do not regenerate reference outputs
+from the candidate implementation or relax tolerances just to make a failure pass.
 
 Record the commands, build configuration, and results. Distinguish passing,
 failing, skipped, and unrun checks. If suitable hardware or dependencies are

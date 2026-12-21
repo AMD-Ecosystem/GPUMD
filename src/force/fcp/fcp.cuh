@@ -17,6 +17,7 @@
 #include "force/potential.cuh"
 #include "utilities/gpu_vector.cuh"
 #include <stdio.h>
+#include <vector>
 
 struct FCP_Data {
   GPU_Vector<int> i2, j2, index2;
@@ -32,25 +33,27 @@ struct FCP_Data {
 class FCP : public Potential
 {
 public:
-  using Potential::compute;
   FCP(FILE* fid, const int num_types, const int N, const Box& box);
   virtual ~FCP(void);
-  virtual void compute(
+  void compute(
+    const int number_of_atoms,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
     GPU_Vector<double>& potential,
     GPU_Vector<double>& force,
-    GPU_Vector<double>& virial);
+    GPU_Vector<double>& virial,
+    const std::vector<Group>&,
+    const float) override;
 
 protected:
-  int order, heat_order, number2, number3, number4, number5, number6;
-  char file_path[200];
-  FCP_Data fcp_data;
-  GPU_Vector<double> total_force;
-  void read_r0(const int N);
-  void read_fc2(const int N, const Box& box);
-  void read_fc3(const int N, const Box& box);
+  int order_, heat_order_, number2_, number3_, number4_, number5_, number6_;
+  char file_path_[200];
+  FCP_Data fcp_data_;
+  GPU_Vector<double> total_force_;
+  void read_r0(const int N, std::vector<float>& r0);
+  void read_fc2(const int N, const Box& box, const std::vector<float>& r0);
+  void read_fc3(const int N, const Box& box, const std::vector<float>& r0);
   void read_fc4(const int N);
   void read_fc5(const int N);
   void read_fc6(const int N);

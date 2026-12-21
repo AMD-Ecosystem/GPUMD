@@ -41,10 +41,9 @@ EAM::EAM(FILE* fid, char* name, int num_types, const int number_of_atoms)
     }
   }
 
-  eam_data.Fp.resize(number_of_atoms);
-  eam_data.NN.resize(number_of_atoms);
-  eam_data.NL.resize(number_of_atoms * 400); // very safe for EAM
-  neighbor_manager.initialize(rc, number_of_atoms, 400);
+  eam_data_.Fp.resize(number_of_atoms);
+  eam_data_.NN.resize(number_of_atoms);
+  neighbor_manager_.initialize_auto(rc, number_of_atoms);
 }
 
 void EAM::initialize_eam2004zhou(FILE* fid, int num_types)
@@ -58,7 +57,7 @@ void EAM::initialize_eam2004zhou(FILE* fid, int num_types)
   }
   printf("\n");
 
-  potential_model = 0;
+  potential_model_ = 0;
 
   rc = 0.0f;
   for (int type = 0; type < num_types; ++type) {
@@ -67,32 +66,32 @@ void EAM::initialize_eam2004zhou(FILE* fid, int num_types)
       int count = fscanf(fid, "%f", &x[n]);
       PRINT_SCANF_ERROR(count, 1, "Reading error for EAM potential.");
     }
-    eam2004zhou.re_inv[type] = 1.0f / x[0];
-    eam2004zhou.fe[type] = x[1];
-    eam2004zhou.rho_e_inv[type] = 1.0f / x[2];
-    eam2004zhou.rho_s_inv[type] = 1.0f / x[3];
-    eam2004zhou.alpha[type] = x[4];
-    eam2004zhou.beta[type] = x[5];
-    eam2004zhou.A[type] = x[6];
-    eam2004zhou.B[type] = x[7];
-    eam2004zhou.kappa[type] = x[8];
-    eam2004zhou.lambda[type] = x[9];
-    eam2004zhou.Fn0[type] = x[10];
-    eam2004zhou.Fn1[type] = x[11];
-    eam2004zhou.Fn2[type] = x[12];
-    eam2004zhou.Fn3[type] = x[13];
-    eam2004zhou.F0[type] = x[14];
-    eam2004zhou.F1[type] = x[15];
-    eam2004zhou.F2[type] = x[16];
-    eam2004zhou.F3[type] = x[17];
-    eam2004zhou.eta[type] = x[18];
-    eam2004zhou.Fe[type] = x[19];
-    eam2004zhou.rc[type] = x[20];
-    eam2004zhou.rho_n[type] = x[2] * 0.85;
-    eam2004zhou.rho_0[type] = x[2] * 1.15;
-    eam2004zhou.rho_n_inv[type] = 1.0f / eam2004zhou.rho_n[type];
-    if (rc < eam2004zhou.rc[type]) {
-      rc = eam2004zhou.rc[type];
+    eam2004zhou_.re_inv[type] = 1.0f / x[0];
+    eam2004zhou_.fe[type] = x[1];
+    eam2004zhou_.rho_e_inv[type] = 1.0f / x[2];
+    eam2004zhou_.rho_s_inv[type] = 1.0f / x[3];
+    eam2004zhou_.alpha[type] = x[4];
+    eam2004zhou_.beta[type] = x[5];
+    eam2004zhou_.A[type] = x[6];
+    eam2004zhou_.B[type] = x[7];
+    eam2004zhou_.kappa[type] = x[8];
+    eam2004zhou_.lambda[type] = x[9];
+    eam2004zhou_.Fn0[type] = x[10];
+    eam2004zhou_.Fn1[type] = x[11];
+    eam2004zhou_.Fn2[type] = x[12];
+    eam2004zhou_.Fn3[type] = x[13];
+    eam2004zhou_.F0[type] = x[14];
+    eam2004zhou_.F1[type] = x[15];
+    eam2004zhou_.F2[type] = x[16];
+    eam2004zhou_.F3[type] = x[17];
+    eam2004zhou_.eta[type] = x[18];
+    eam2004zhou_.Fe[type] = x[19];
+    eam2004zhou_.rc[type] = x[20];
+    eam2004zhou_.rho_n[type] = x[2] * 0.85;
+    eam2004zhou_.rho_0[type] = x[2] * 1.15;
+    eam2004zhou_.rho_n_inv[type] = 1.0f / eam2004zhou_.rho_n[type];
+    if (rc < eam2004zhou_.rc[type]) {
+      rc = eam2004zhou_.rc[type];
     }
   }
 }
@@ -105,29 +104,36 @@ void EAM::initialize_eam2006dai(FILE* fid)
   PRINT_SCANF_ERROR(count, 1, "Reading error for EAM potential.");
   printf(" %s\n", atom_symbol);
 
-  potential_model = 1;
+  potential_model_ = 1;
 
   float x[9];
   for (int n = 0; n < 9; n++) {
     int count = fscanf(fid, "%f", &x[n]);
     PRINT_SCANF_ERROR(count, 1, "Reading error for EAM potential.");
   }
-  eam2006dai.A = x[0];
-  eam2006dai.d = x[1];
-  eam2006dai.c = x[2];
-  eam2006dai.c0 = x[3];
-  eam2006dai.c1 = x[4];
-  eam2006dai.c2 = x[5];
-  eam2006dai.c3 = x[6];
-  eam2006dai.c4 = x[7];
-  eam2006dai.B = x[8];
-  eam2006dai.rc = (eam2006dai.c > eam2006dai.d) ? eam2006dai.c : eam2006dai.d;
-  rc = eam2006dai.rc;
+  eam2006dai_.A = x[0];
+  eam2006dai_.d = x[1];
+  eam2006dai_.c = x[2];
+  eam2006dai_.c0 = x[3];
+  eam2006dai_.c1 = x[4];
+  eam2006dai_.c2 = x[5];
+  eam2006dai_.c3 = x[6];
+  eam2006dai_.c4 = x[7];
+  eam2006dai_.B = x[8];
+  eam2006dai_.rc = (eam2006dai_.c > eam2006dai_.d) ? eam2006dai_.c : eam2006dai_.d;
+  rc = eam2006dai_.rc;
 }
 
-EAM::~EAM(void)
+EAM::~EAM() = default;
+
+// Compute x^19 directly to avoid 0/0 in the derivatives at x = 0.
+static __device__ __forceinline__ void find_power_19_and_20(const float x, float& x19, float& x20)
 {
-  // nothing
+  const float x2 = x * x;
+  const float x4 = x2 * x2;
+  const float x16 = x4 * x4 * x4 * x4;
+  x19 = x16 * x2 * x;
+  x20 = x4 * x16;
 }
 
 // pair function (phi and phip have been intentionally halved here)
@@ -135,19 +141,15 @@ static __device__ void
 find_phi(const EAM2004Zhou& eam, const int type, const float d12, float& phi, float& phip)
 {
   float r_ratio = d12 * eam.re_inv[type];
-  float tmp1 = (r_ratio - eam.kappa[type]) * (r_ratio - eam.kappa[type]);   // 2
-  tmp1 *= tmp1;                                                             // 4
-  tmp1 *= tmp1 * tmp1 * tmp1 * tmp1;                                        // 20
-  float tmp2 = (r_ratio - eam.lambda[type]) * (r_ratio - eam.lambda[type]); // 2
-  tmp2 *= tmp2;                                                             // 4
-  tmp2 *= tmp2 * tmp2 * tmp2 * tmp2;                                        // 20
-  float phi1 = 0.5f * eam.A[type] * exp(-eam.alpha[type] * (r_ratio - 1.0f)) / (1.0f + tmp1);
-  float phi2 = 0.5f * eam.B[type] * exp(-eam.beta[type] * (r_ratio - 1.0f)) / (1.0f + tmp2);
+  float x19_kappa, x20_kappa;
+  float x19_lambda, x20_lambda;
+  find_power_19_and_20(r_ratio - eam.kappa[type], x19_kappa, x20_kappa);
+  find_power_19_and_20(r_ratio - eam.lambda[type], x19_lambda, x20_lambda);
+  float phi1 = 0.5f * eam.A[type] * exp(-eam.alpha[type] * (r_ratio - 1.0f)) / (1.0f + x20_kappa);
+  float phi2 = 0.5f * eam.B[type] * exp(-eam.beta[type] * (r_ratio - 1.0f)) / (1.0f + x20_lambda);
   phi = phi1 - phi2;
-  phip = (phi2 * eam.re_inv[type]) *
-           (eam.beta[type] + 20.0f * tmp2 / (r_ratio - eam.lambda[type]) / (1.0f + tmp2)) -
-         (phi1 * eam.re_inv[type]) *
-           (eam.alpha[type] + 20.0f * tmp1 / (r_ratio - eam.kappa[type]) / (1.0f + tmp1));
+  phip = (phi2 * eam.re_inv[type]) * (eam.beta[type] + 20.0f * x19_lambda / (1.0f + x20_lambda)) -
+         (phi1 * eam.re_inv[type]) * (eam.alpha[type] + 20.0f * x19_kappa / (1.0f + x20_kappa));
 }
 
 // density function f(r)
@@ -164,24 +166,20 @@ static __device__ void find_f(const EAM2004Zhou& eam, const int type, const floa
 static __device__ void find_fp(const EAM2004Zhou& eam, const int type, const float d12, float& fp)
 {
   float r_ratio = d12 * eam.re_inv[type];
-  float tmp = (r_ratio - eam.lambda[type]) * (r_ratio - eam.lambda[type]); // 2
-  tmp *= tmp;                                                              // 4
-  tmp *= tmp * tmp * tmp * tmp;                                            // 20
-  float f = eam.fe[type] * exp(-eam.beta[type] * (r_ratio - 1.0f)) / (1.0f + tmp);
-  fp = -(f * eam.re_inv[type]) *
-       (eam.beta[type] + 20.0f * tmp / (r_ratio - eam.lambda[type]) / (1.0f + tmp));
+  float x19, x20;
+  find_power_19_and_20(r_ratio - eam.lambda[type], x19, x20);
+  float f = eam.fe[type] * exp(-eam.beta[type] * (r_ratio - 1.0f)) / (1.0f + x20);
+  fp = -(f * eam.re_inv[type]) * (eam.beta[type] + 20.0f * x19 / (1.0f + x20));
 }
 
 static __device__ void
 find_f_and_fp(const EAM2004Zhou& eam, const int type, const float d12, float& f, float& fp)
 {
   float r_ratio = d12 * eam.re_inv[type];
-  float tmp = (r_ratio - eam.lambda[type]) * (r_ratio - eam.lambda[type]); // 2
-  tmp *= tmp;                                                              // 4
-  tmp *= tmp * tmp * tmp * tmp;                                            // 20
-  f = eam.fe[type] * exp(-eam.beta[type] * (r_ratio - 1.0f)) / (1.0f + tmp);
-  fp = -(f * eam.re_inv[type]) *
-       (eam.beta[type] + 20.0f * tmp / (r_ratio - eam.lambda[type]) / (1.0f + tmp));
+  float x19, x20;
+  find_power_19_and_20(r_ratio - eam.lambda[type], x19, x20);
+  f = eam.fe[type] * exp(-eam.beta[type] * (r_ratio - 1.0f)) / (1.0f + x20);
+  fp = -(f * eam.re_inv[type]) * (eam.beta[type] + 20.0f * x19 / (1.0f + x20));
 }
 
 // pair function for EAM2004Zhou
@@ -287,8 +285,6 @@ static __global__ void find_force_eam_step1(
   const EAM2004Zhou eam2004zhou,
   const EAM2006Dai eam2006dai,
   const int N,
-  const int N1,
-  const int N2,
   const Box box,
   const float rc,
   const int* g_NN_global,
@@ -302,9 +298,9 @@ static __global__ void find_force_eam_step1(
   float* g_Fp,
   double* g_pe)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1; // particle index
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x; // particle index
 
-  if (n1 < N2) {
+  if (n1 < N) {
     int NN = g_NN_global[n1];
 
     double x1 = g_x[n1];
@@ -316,7 +312,7 @@ static __global__ void find_force_eam_step1(
     // Calculate the density
     float rho = 0.0f;
     for (int i1 = 0; i1 < NN; ++i1) {
-      int n2 = g_NL_global[n1 + N * i1];
+      int n2 = g_NL_global[n1 + static_cast<size_t>(N) * i1];
       float x12 = g_x[n2] - x1;
       float y12 = g_y[n2] - y1;
       float z12 = g_z[n2] - z1;
@@ -332,7 +328,7 @@ static __global__ void find_force_eam_step1(
           find_f(eam2006dai, d12, rho12);
         }
         rho += rho12;
-        g_NL_local[count_local++ * N + n1] = n2;
+        g_NL_local[count_local++ * static_cast<size_t>(N) + n1] = n2;
       }
     }
 
@@ -356,8 +352,6 @@ static __global__ void find_force_eam_step2(
   const EAM2004Zhou eam2004zhou,
   const EAM2006Dai eam2006dai,
   const int N,
-  const int N1,
-  const int N2,
   const Box box,
   const int* g_NN,
   const int* g_NL,
@@ -372,7 +366,7 @@ static __global__ void find_force_eam_step2(
   double* g_virial,
   double* g_pe)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
   float s_fx = 0.0f;  // force_x
   float s_fy = 0.0f;  // force_y
   float s_fz = 0.0f;  // force_z
@@ -387,7 +381,7 @@ static __global__ void find_force_eam_step2(
   float s_szy = 0.0f; // virial_stress_zy
   float s_szz = 0.0f; // virial_stress_zz
 
-  if (n1 < N2) {
+  if (n1 < N) {
     int type1 = g_type[n1];
     int NN = g_NN[n1];
     double x1 = g_x[n1];
@@ -396,7 +390,7 @@ static __global__ void find_force_eam_step2(
     float Fp1 = g_Fp[n1];
 
     for (int i1 = 0; i1 < NN; ++i1) {
-      int n2 = g_NL[n1 + N * i1];
+      int n2 = g_NL[n1 + static_cast<size_t>(N) * i1];
       int type2 = g_type[n2];
       float Fp2 = g_Fp[n2];
       float x12 = g_x[n2] - x1;
@@ -453,12 +447,10 @@ static __global__ void find_force_eam_step2(
       s_szz += z12 * f21z;
     }
 
-    // save force
     g_fx[n1] += s_fx;
     g_fy[n1] += s_fy;
     g_fz[n1] += s_fz;
 
-    // save virial
     // xx xy xz    0 3 4
     // yx yy yz    6 1 5
     // zx zy zz    7 8 2
@@ -479,56 +471,57 @@ static __global__ void find_force_eam_step2(
 
 // Force evaluation wrapper
 void EAM::compute(
+  const int number_of_atoms,
   Box& box,
   const GPU_Vector<int>& type,
   const GPU_Vector<double>& position_per_atom,
   GPU_Vector<double>& potential_per_atom,
   GPU_Vector<double>& force_per_atom,
-  GPU_Vector<double>& virial_per_atom)
+  GPU_Vector<double>& virial_per_atom,
+  const std::vector<Group>&,
+  const float)
 {
-  const int number_of_atoms = type.size();
-  int grid_size = (N2 - N1 - 1) / BLOCK_SIZE_FORCE + 1;
+  int grid_size = (number_of_atoms - 1) / BLOCK_SIZE_FORCE + 1;
 
-  if (box.is_small_box(rc + 1.0)) {
+  if (box.is_small_box(rc + NEIGHBOR_SKIN)) {
     PRINT_INPUT_ERROR("Cannot use small box for EAM.");
   }
-  neighbor_manager.update(box, type, position_per_atom);
+  neighbor_manager_.update(number_of_atoms, box, position_per_atom);
 
-  const GPU_Vector<int>& NN = neighbor_manager.get_candidate_NN();
-  const GPU_Vector<int>& NL = neighbor_manager.get_candidate_NL();
+  const GPU_Vector<int>& NN = neighbor_manager_.get_candidate_NN();
+  const GPU_Vector<int>& NL = neighbor_manager_.get_candidate_NL();
+  if (eam_data_.NL.size() < NL.size()) {
+    eam_data_.NL.resize(NL.size());
+  }
 
-  if (potential_model == 0) {
+  if (potential_model_ == 0) {
     find_force_eam_step1<0><<<grid_size, BLOCK_SIZE_FORCE>>>(
-      eam2004zhou,
-      eam2006dai,
+      eam2004zhou_,
+      eam2006dai_,
       number_of_atoms,
-      N1,
-      N2,
       box,
       rc,
       NN.data(),
       NL.data(),
-      eam_data.NN.data(),
-      eam_data.NL.data(),
+      eam_data_.NN.data(),
+      eam_data_.NL.data(),
       type.data(),
       position_per_atom.data(),
       position_per_atom.data() + number_of_atoms,
       position_per_atom.data() + number_of_atoms * 2,
-      eam_data.Fp.data(),
+      eam_data_.Fp.data(),
       potential_per_atom.data());
     GPU_CHECK_KERNEL
 
     find_force_eam_step2<0><<<grid_size, BLOCK_SIZE_FORCE>>>(
-      eam2004zhou,
-      eam2006dai,
+      eam2004zhou_,
+      eam2006dai_,
       number_of_atoms,
-      N1,
-      N2,
       box,
-      eam_data.NN.data(),
-      eam_data.NL.data(),
+      eam_data_.NN.data(),
+      eam_data_.NL.data(),
       type.data(),
-      eam_data.Fp.data(),
+      eam_data_.Fp.data(),
       position_per_atom.data(),
       position_per_atom.data() + number_of_atoms,
       position_per_atom.data() + number_of_atoms * 2,
@@ -540,38 +533,34 @@ void EAM::compute(
     GPU_CHECK_KERNEL
   }
 
-  if (potential_model == 1) {
+  if (potential_model_ == 1) {
     find_force_eam_step1<1><<<grid_size, BLOCK_SIZE_FORCE>>>(
-      eam2004zhou,
-      eam2006dai,
+      eam2004zhou_,
+      eam2006dai_,
       number_of_atoms,
-      N1,
-      N2,
       box,
       rc,
       NN.data(),
       NL.data(),
-      eam_data.NN.data(),
-      eam_data.NL.data(),
+      eam_data_.NN.data(),
+      eam_data_.NL.data(),
       type.data(),
       position_per_atom.data(),
       position_per_atom.data() + number_of_atoms,
       position_per_atom.data() + number_of_atoms * 2,
-      eam_data.Fp.data(),
+      eam_data_.Fp.data(),
       potential_per_atom.data());
     GPU_CHECK_KERNEL
 
     find_force_eam_step2<1><<<grid_size, BLOCK_SIZE_FORCE>>>(
-      eam2004zhou,
-      eam2006dai,
+      eam2004zhou_,
+      eam2006dai_,
       number_of_atoms,
-      N1,
-      N2,
       box,
-      eam_data.NN.data(),
-      eam_data.NL.data(),
+      eam_data_.NN.data(),
+      eam_data_.NL.data(),
       type.data(),
-      eam_data.Fp.data(),
+      eam_data_.Fp.data(),
       position_per_atom.data(),
       position_per_atom.data() + number_of_atoms,
       position_per_atom.data() + number_of_atoms * 2,

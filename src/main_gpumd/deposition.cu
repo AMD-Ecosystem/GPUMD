@@ -23,7 +23,6 @@ Major contributors:
 
 #include "deposition.cuh"
 #include "model/atom.cuh"
-#include "model/read_xyz.cuh"
 #include "utilities/error.cuh"
 #include "utilities/nep_io/compact_nep.cuh"
 #include "utilities/read_file.cuh"
@@ -280,10 +279,10 @@ void Deposition::analyze_run(const RunInput& run_input)
     PRINT_INPUT_ERROR("total steps should be at least the deposition interval.\n");
   }
 
-  num_subruns = has_vel ? deposit_runs : deposit_runs + 1;
+  num_subruns = has_vel_ ? deposit_runs : deposit_runs + 1;
   for (int i = 0; i < num_subruns; ++i) {
     std::vector<std::string> lines;
-    const int dump_index = has_vel ? (i + 1) : i;
+    const int dump_index = has_vel_ ? (i + 1) : i;
 
     for (size_t n = 0; n < input_lines.size(); ++n) {
       if (int(n) == deposition_line) {
@@ -293,7 +292,7 @@ void Deposition::analyze_run(const RunInput& run_input)
       if (int(n) == run_line) {
         lines.emplace_back(
           "dump_xyz " + std::to_string(interval) + " deposited_" + std::to_string(dump_index) +
-          ".xyz" + (has_mass ? " mass" : "") + " velocity" + (has_group ? " group_labels" : ""));
+          ".xyz" + (has_mass_ ? " mass" : "") + " velocity" + (has_group_ ? " group_labels" : ""));
         lines.emplace_back("run " + std::to_string(interval));
       } else {
         lines.emplace_back(input_lines[n].raw_line);
@@ -357,6 +356,57 @@ void Deposition::read_file_atoms()
   if (file_atoms.empty()) {
     PRINT_INPUT_ERROR("deposit file should have at least one atom.\n");
   }
+}
+
+double Deposition::sample_height(std::uniform_real_distribution<double>& dist01)
+{
+  return has_height_range ? height_min + dist01(rng_) * (height_max - height_min) : height_min;
+}
+
+void Deposition::add_atom_line(
+  std::ostream& out,
+  const std::vector<std::pair<std::string, int>>& properties,
+  int atom_type,
+  const double pos[3],
+  const double vel[3],
+  double mass) const
+{
+  if (atom_type >= int(atom_symbols.size())) {
+    PRINT_INPUT_ERROR(
+      "deposit atom_type exceeds the number of atom types in the potential file.\n");
+  }
+  const std::string symbol = atom_symbols[atom_type];
+
+  std::ostringstream atom_line;
+  atom_line << std::setprecision(10);
+
+  for (size_t p = 0; p < properties.size(); ++p) {
+    const std::string& name = properties[p].first;
+    const int length = properties[p].second;
+    const char* sep = (p == 0) ? "" : " ";
+    if (name == "species") {
+      atom_line << sep << symbol;
+    } else if (name == "pos") {
+      for (int d = 0; d < 3; ++d) {
+        atom_line << ((p == 0 && d == 0) ? "" : " ") << pos[d];
+      }
+    } else if (name == "mass") {
+      atom_line << sep << ((mass > 0.0) ? mass : Atom::default_mass(symbol));
+    } else if (name == "vel") {
+      for (int d = 0; d < 3; ++d) {
+        atom_line << ((p == 0 && d == 0) ? "" : " ") << vel[d];
+      }
+    } else if (name == "group") {
+      for (int g = 0; g < length; ++g) {
+        atom_line << ((p == 0 && g == 0) ? "" : " ") << deposited_groups_[g];
+      }
+    } else {
+      const std::string error =
+        "deposit does not support the '" + name + "' property in the xyz file.";
+      PRINT_INPUT_ERROR(error.c_str());
+    }
+  }
+  out << atom_line.str() << "\n";
 }
 
 void Deposition::deposit(const std::string& input_xyz, const std::string& output_xyz)
@@ -423,9 +473,9 @@ void Deposition::deposit(const std::string& input_xyz, const std::string& output
   }
 
 #ifdef DEBUG
-  rng.seed(12345678 + deposition_count);
+  rng_.seed(12345678 + deposition_count_);
 #endif
-  ++deposition_count;
+  ++deposition_count_;
 
   std::uniform_real_distribution<double> dist01(0.0, 1.0);
 
@@ -452,62 +502,18 @@ void Deposition::deposit(const std::string& input_xyz, const std::string& output
   }
   input.close();
 
-  if (has_group && deposited_groups.empty()) {
-    deposited_groups.resize(num_group_methods);
+  if (has_group && deposited_groups_.empty()) {
+    deposited_groups_.resize(num_group_methods);
     for (int g = 0; g < num_group_methods; ++g) {
-      deposited_groups[g] = max_group[g] + 1;
+      deposited_groups_[g] = max_group[g] + 1;
     }
   }
-
-  auto sample_height = [&]() {
-    return has_height_range ? height_min + dist01(rng) * (height_max - height_min) : height_min;
-  };
-
-  auto add_atom_line =
-    [&](int atom_type, const double pos[3], const double vel[3], const double mass) {
-      if (atom_type >= int(atom_symbols.size())) {
-        PRINT_INPUT_ERROR(
-          "deposit atom_type exceeds the number of atom types in the potential file.\n");
-      }
-      const std::string symbol = atom_symbols[atom_type];
-
-      std::ostringstream atom_line;
-      atom_line << std::setprecision(10);
-
-      for (size_t p = 0; p < properties.size(); ++p) {
-        const std::string& name = properties[p].first;
-        const int length = properties[p].second;
-        const char* sep = (p == 0) ? "" : " ";
-        if (name == "species") {
-          atom_line << sep << symbol;
-        } else if (name == "pos") {
-          for (int d = 0; d < 3; ++d) {
-            atom_line << ((p == 0 && d == 0) ? "" : " ") << pos[d];
-          }
-        } else if (name == "mass") {
-          atom_line << sep << ((mass > 0.0) ? mass : Atom::default_mass(symbol));
-        } else if (name == "vel") {
-          for (int d = 0; d < 3; ++d) {
-            atom_line << ((p == 0 && d == 0) ? "" : " ") << vel[d];
-          }
-        } else if (name == "group") {
-          for (int g = 0; g < length; ++g) {
-            atom_line << ((p == 0 && g == 0) ? "" : " ") << deposited_groups[g];
-          }
-        } else {
-          const std::string error =
-            "deposit does not support the '" + name + "' property in the xyz file.";
-          PRINT_INPUT_ERROR(error.c_str());
-        }
-      }
-      out << atom_line.str() << "\n";
-    };
 
   if (has_file) {
     for (const auto& fa : file_atoms) {
       double pos[3] = {fa.pos[0], fa.pos[1], fa.pos[2]};
       if (direction >= 0) {
-        pos[direction] = sample_height();
+        pos[direction] = sample_height(dist01);
       }
 
       double vel[3] = {fa.vel[0], fa.vel[1], fa.vel[2]};
@@ -515,19 +521,19 @@ void Deposition::deposit(const std::string& input_xyz, const std::string& output
         vel[direction] = file_velocity;
       }
 
-      add_atom_line(fa.type, pos, vel, fa.mass);
+      add_atom_line(out, properties, fa.type, pos, vel, fa.mass);
     }
   } else {
     for (size_t s = 0; s < atom_types.size(); ++s) {
       const double velocity = velocities[s];
       for (int n = 0; n < num_atoms[s]; ++n) {
-        double pos[3] = {dist01(rng) * l[0], dist01(rng) * l[1], dist01(rng) * l[2]};
-        pos[direction] = sample_height();
+        double pos[3] = {dist01(rng_) * l[0], dist01(rng_) * l[1], dist01(rng_) * l[2]};
+        pos[direction] = sample_height(dist01);
 
         double vel[3] = {0.0, 0.0, 0.0};
         vel[direction] = velocity;
 
-        add_atom_line(atom_types[s], pos, vel, masses[s]);
+        add_atom_line(out, properties, atom_types[s], pos, vel, masses[s]);
       }
     }
   }
@@ -536,7 +542,7 @@ void Deposition::deposit(const std::string& input_xyz, const std::string& output
 void Deposition::initialize_rng()
 {
 #ifndef DEBUG
-  rng = std::mt19937(std::chrono::system_clock::now().time_since_epoch().count());
+  rng_ = std::mt19937(std::chrono::system_clock::now().time_since_epoch().count());
 #endif
 }
 
@@ -547,7 +553,7 @@ void Deposition::initialize(const RunInput& run_input)
 
   initialize_rng();
 
-  std::string potential_filename = get_filename_potential(run_input);
+  std::string potential_filename = get_last_potential_filename(run_input);
   atom_symbols = get_atom_symbols(potential_filename);
 
   std::ifstream model_input("model.xyz");
@@ -556,9 +562,9 @@ void Deposition::initialize(const RunInput& run_input)
     std::getline(model_input, line);
     std::getline(model_input, line);
     const std::vector<std::pair<std::string, int>> properties = get_property_list(line);
-    has_group = find_property(properties, "group") > 0;
-    has_vel = find_property(properties, "vel") > 0;
-    has_mass = find_property(properties, "mass") > 0;
+    has_group_ = find_property(properties, "group") > 0;
+    has_vel_ = find_property(properties, "vel") > 0;
+    has_mass_ = find_property(properties, "mass") > 0;
     model_input.close();
   }
 
@@ -581,12 +587,12 @@ RunInput Deposition::prepare_subrun(int run_idx)
   }
   out.close();
 
-  if (has_vel && run_idx == 0) {
+  if (has_vel_ && run_idx == 0) {
     deposit("model.xyz.original", "model.xyz");
   }
 
   if (run_idx > 0) {
-    const int previous_index = has_vel ? run_idx : (run_idx - 1);
+    const int previous_index = has_vel_ ? run_idx : (run_idx - 1);
     std::string previous_xyz = "deposited_" + std::to_string(previous_index) + ".xyz";
     deposit(previous_xyz, "model.xyz");
   }

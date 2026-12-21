@@ -36,69 +36,81 @@ public:
   void parse(const std::vector<std::string>& tokens);
   void init(const double ts, const double T);
 
-  virtual void pre_run(
+  void pre_run(
     const int number_of_steps,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void setup_force(
+  void setup_force(
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void post_force(
+  void post_force(
     const int step,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void end_of_step(
+  void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
-    Atom& atom,
-    Force& force);
-
-  virtual void post_run(
     Atom& atom,
     Box& box,
-    Integrate& integrate,
+    GPU_Vector<double>& thermo,
+    Force& force) override;
+
+  void post_run(
     const int number_of_steps,
     const double time_step,
-    const double temperature);
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
 
 protected:
-  int n_atom;
-  int restart;
-  int stop_flag;
-  double time_step;
-  double bias_energy;
-  std::string input_file;
-  std::string output_file;
-  std::vector<double> cpu_m_vector; // Mass
-  std::vector<double> cpu_b_vector; // Box
-  std::vector<double> cpu_f_vector; // Forces
-  std::vector<double> cpu_q_vector; // Positions
-  std::vector<double> cpu_v_vector; // PLUMED virial (CPU)
-  plumed plumed_main;
+  enum class PathMode { none, coordinate_mean, cv_mean };
+  PathMode path_mode_ = PathMode::none;
+  double contraction_ = 1.0;
+  int beads_ = 0;
+  int physical_atoms_ = 0;
+  bool variable_cell_ = false;
+  bool temperature_ramp_ = false;
+  double initial_box_h_[9] = {};
+  GPU_Vector<double*> bead_positions_;
+  GPU_Vector<double*> bead_forces_;
+  GPU_Vector<double*> bead_virials_;
+  GPU_Vector<double> path_work_;
 
+  int n_atom_;
+  int restart_;
+  int stop_flag_;
+  double time_step_;
+  double bias_energy_;
+  std::string input_file_;
+  std::string output_file_;
+  std::vector<double> cpu_m_vector_; // Mass
+  std::vector<double> cpu_b_vector_; // Box
+  std::vector<double> cpu_f_vector_; // Forces
+  std::vector<double> cpu_q_vector_; // Positions
+  std::vector<double> cpu_v_vector_; // PLUMED virial (CPU)
+  plumed plumed_main_;
+
+  bool uses_path_bias() const { return path_mode_ != PathMode::none; }
+  void prepare_path(Integrate& integrate, Atom& atom, Box& box);
+  void calculate_path(int plumed_step, Box& box);
   void calculate(int plumed_step, Box& box, Atom& atom);
 };
 

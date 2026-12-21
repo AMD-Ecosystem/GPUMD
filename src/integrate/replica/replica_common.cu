@@ -30,6 +30,7 @@ Major contributors:
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <limits>
 
 namespace replica
@@ -380,7 +381,7 @@ void write_restart_xyz(
     fprintf(
       file,
       "%s %.17g %.17g %.17g %.17g",
-      source_atom.cpu_atom_symbol[atom].c_str(),
+      slot.atom.get_symbol(atom).c_str(),
       slot.atom.cpu_position_per_atom[atom],
       slot.atom.cpu_position_per_atom[atom + number_of_atoms],
       slot.atom.cpu_position_per_atom[atom + 2 * number_of_atoms],
@@ -453,7 +454,7 @@ void read_restart_xyz_atoms(
         atom.cpu_position_per_atom[i + 2 * n] >> mass) ||
       !read_restart_xyz_velocity(input, natural_velocity, atom.cpu_velocity_per_atom, i))
       mode_error(mode, "restart xyz atom data is incomplete.");
-    if (symbol != source_atom.cpu_atom_symbol[i] || !values_match(mass, source_atom.cpu_mass[i]))
+    if (symbol != source_atom.get_symbol(i) || !values_match(mass, source_atom.cpu_mass[i]))
       mode_error(mode, "restart xyz species or mass does not match model.xyz.");
     for (int d = 0; d < 3; ++d) {
       if (
@@ -656,13 +657,13 @@ void Replica_Runtime::report_batches() const
 void Replica_Runtime::clone_source_state(Replica_Slot& slot) const
 {
   slot.atom.number_of_atoms = source_atom_.number_of_atoms;
+  slot.atom.type_symbols = source_atom_.type_symbols;
   slot.atom.cpu_type = source_atom_.cpu_type;
   slot.atom.cpu_type_size = source_atom_.cpu_type_size;
   slot.atom.cpu_mass = source_atom_.cpu_mass;
   slot.atom.cpu_charge = source_atom_.cpu_charge;
   slot.atom.cpu_position_per_atom = source_atom_.cpu_position_per_atom;
   slot.atom.cpu_velocity_per_atom = source_atom_.cpu_velocity_per_atom;
-  slot.atom.cpu_atom_symbol = source_atom_.cpu_atom_symbol;
   slot.box = source_box_;
   slot.group.resize(source_group_.size());
   for (size_t method = 0; method < source_group_.size(); ++method) {
@@ -694,6 +695,7 @@ void Replica_Runtime::compute_force(Device_Context& device, Replica_Slot& slot)
     PRINT_INPUT_ERROR("Replica slot has no thermostat.");
   device.force.prepare_stream(slot.stream.get());
   device.force.compute(
+    slot.atom.number_of_atoms,
     slot.box,
     slot.atom.position_per_atom,
     slot.atom.type,
@@ -719,7 +721,7 @@ Replica_Force& Replica_Runtime::force(Replica_Slot& slot)
 }
 
 void Replica_Runtime::initialize(
-  const int replicas, const int replicas_per_gpu, const Slot_Initializer& initialize_slot)
+  const int replicas, const int replicas_per_gpu, Slot_Initializer& initializer)
 {
   if (!devices_.empty() || !replica_slots_.empty())
     PRINT_INPUT_ERROR("Replica runtime cannot be initialized more than once.");
@@ -749,7 +751,7 @@ void Replica_Runtime::initialize(
     CHECK(gpuSetDevice(device.device_id));
     std::unique_ptr<Replica_Slot> slot(new Replica_Slot(replica_id, device.device_id));
     clone_source_state(*slot);
-    initialize_slot(*slot);
+    initializer.initialize_slot(*slot);
     // Public atom allocation enqueues initialization on the default stream.
     // Complete it before computing forces on the slot's non-blocking stream.
     CHECK(gpuStreamSynchronize(nullptr));
@@ -874,7 +876,8 @@ void Replica_Runtime::worker_loop(Device_Context& device)
   CHECK(gpuSetDevice(device.device_id));
   while (true) {
     std::unique_lock<std::mutex> lock(device.mutex);
-    device.condition.wait(lock, [&device] { return device.ready || device.stop; });
+    while (!device.ready && !device.stop)
+      device.condition.wait(lock);
     if (device.stop)
       break;
     const int steps = device.steps;
@@ -921,6 +924,7 @@ void Replica_Runtime::advance_device(
           slot.target_temperature, slot.box, slot.atom, slot.stream.get());
       slot.thermostat->compute1(time_step_, slot.atom, slot.stream.get());
       device.force.compute(
+        slot.atom.number_of_atoms,
         slot.box,
         slot.atom.position_per_atom,
         slot.atom.type,
@@ -977,7 +981,8 @@ void Replica_Runtime::advance(const std::vector<unsigned char>& active_replicas,
     device->condition.notify_one();
   for (auto& device : devices_) {
     std::unique_lock<std::mutex> lock(device->mutex);
-    device->condition.wait(lock, [&device] { return device->finished; });
+    while (!device->finished)
+      device->condition.wait(lock);
   }
   for (size_t replica_id = 0; replica_id < replica_slots_.size(); ++replica_id) {
     if (!active_replicas[replica_id])
@@ -1005,6 +1010,7 @@ void Replica_Runtime::compute_forces(const std::vector<unsigned char>& active_re
       if (!active_replicas[slot.replica_id])
         continue;
       device->force.compute(
+        slot.atom.number_of_atoms,
         slot.box,
         slot.atom.position_per_atom,
         slot.atom.type,

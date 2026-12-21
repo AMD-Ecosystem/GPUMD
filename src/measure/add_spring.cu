@@ -26,7 +26,6 @@ Major contributors:
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <map>
@@ -859,7 +858,7 @@ void Add_Spring::post_force(
   write_output(step);
 }
 
-void Add_Spring::post_run(Atom&, Box&, Integrate&, const int, const double, const double)
+void Add_Spring::post_run(const int, const double, Integrate&, Atom&, Box&)
 {
   save_restart();
   if (fp_out_) {

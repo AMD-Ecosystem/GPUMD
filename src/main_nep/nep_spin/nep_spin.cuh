@@ -40,7 +40,7 @@ public:
   void print_training_header() override;
   void report_error(const TrainingReport&) override;
   void predict(float*) override;
-  Parameters& get_parameters() override { return *model_parameters; }
+  Parameters& get_parameters() override { return *model_parameters_; }
   void initialize_parameters(std::mt19937&, std::vector<float>&, std::vector<float>&) override;
   void parameter_groups(std::vector<int>&) override;
   void read_model(float*) override;
@@ -67,7 +67,7 @@ private:
   {
   public:
     Spin_Reader(Spin_Parameters& p, EnergyDifference& e, NEP_Batch_Data<Spin_Data>& d)
-      : NEP_Energy_Reader(p, e), parameters(p), data(d)
+      : NEP_Energy_Reader(p, e), parameters_(p), data_(d)
     {
     }
     void read_response(std::vector<Structure>&, std::vector<Spin_Data::FrameInput>&);
@@ -77,37 +77,44 @@ private:
     void prepare_test(const std::vector<Structure>&, bool) override;
     void prepare_dataset(Dataset&) override;
     const char* energy_difference_conflict(const Structure&, const Structure&) const override;
-    void begin_reading() override { labels.clear(); }
+    void begin_reading() override { labels_.clear(); }
     void read_structure(const XYZ_Record&, Structure&) override;
     struct Frame {
       const Structure& geometry;
       Spin_Data::FrameInput& label;
+      static bool by_coordinate(const Frame* left, const Frame* right)
+      {
+        return left->label.spin_response_coordinate < right->label.spin_response_coordinate;
+      }
     };
     void derive_spin_response_tangents(std::vector<Frame>&);
-    Spin_Parameters& parameters;
-    NEP_Batch_Data<Spin_Data>& data;
-    std::vector<Spin_Data::FrameInput> labels;
-    std::set<std::string> train_groups, test_groups, test_frames;
+    Spin_Parameters& parameters_;
+    NEP_Batch_Data<Spin_Data>& data_;
+    std::vector<Spin_Data::FrameInput> labels_;
+    std::set<std::string> train_groups_, test_groups_, test_frames_;
   };
 
   void write_spin_model(FILE*, const float*, int max_radial, int max_angular);
   void finalize_q_scaler();
   void initialize_search(std::mt19937&, std::vector<float>&, std::vector<float>&) const;
-  std::unique_ptr<Spin_Parameters> model_parameters;
-  std::unique_ptr<NEP_Training> training;
-  NEP_Batch_Data<Spin_Data> magnetic_data;
-  std::vector<Dataset> response_set;
-  std::vector<std::unique_ptr<Spin_Data>> response_data;
-  std::vector<float> fitness_mforce, fitness_tau, fitness_response;
-  std::vector<float> fitness_energy, fitness_force, fitness_virial, fitness_ediff;
-  EnergyDifference energy_difference;
-  NEP_Neighbor neighbor[16];
-  NEP_Descriptor_Parameters paramb;
-  NEP_ANN annmb[16];
-  NEP_Data nep_data[16];
-  NEP_ZBL zbl;
+  std::unique_ptr<Spin_Parameters> model_parameters_;
+  std::unique_ptr<NEP_Training> training_;
+  NEP_Batch_Data<Spin_Data> magnetic_data_;
+  std::vector<Dataset> response_set_;
+  std::vector<std::unique_ptr<Spin_Data>> response_data_;
+  std::vector<float> fitness_mforce_, fitness_tau_, fitness_response_;
+  std::vector<float> fitness_energy_, fitness_force_, fitness_virial_, fitness_ediff_;
+  EnergyDifference energy_difference_;
+  NEP_Neighbor neighbor_[16];
+  NEP_Descriptor_Parameters paramb_;
+  NEP_ANN annmb_[16];
+  NEP_Data nep_data_[16];
+  NEP_ZBL zbl_;
   std::unique_ptr<NEP_Compiled_Evaluation> compiled_kernel_;
   std::unique_ptr<NEP_Compile> compiled_spin_;
+  using SpinCacheFunction =
+    void (*)(int, int, const float*, const int*, const int*, const int*, const double*, float*);
+  NEP_Compiled_Function<SpinCacheFunction> spin_cache_jit_;
   using SpinDescriptorFunction = void (*)(
     int atom_count,
     int struct_dim,
@@ -127,7 +134,7 @@ private:
     double* wide_spin_descriptors,
     const double* wide_radial,
     nep_spin::ProjectionView forward);
-  SpinDescriptorFunction spin_descriptor_jit_ = nullptr;
+  NEP_Compiled_Function<SpinDescriptorFunction> spin_descriptor_jit_;
   using SpinForceFunction = void (*)(
     int atom_count,
     int struct_dim,
@@ -149,13 +156,17 @@ private:
     double* virial,
     const double* wide_radial,
     nep_spin::ProjectionView transpose);
-  SpinForceFunction spin_force_jit_ = nullptr;
+  NEP_Compiled_Function<SpinForceFunction> spin_force_jit_;
   void initialize_spin_compiled(const Spin_Parameters&);
   void initialize(Spin_Parameters&, int, int);
   void initialize_model(const Spin_Parameters&);
   void initialize_device(const Spin_Parameters&, int, int);
   void initialize_compiled_kernel(const Spin_Parameters&);
   void initialize_spin(Spin_Parameters&, int, int);
+  template <int Capacity, bool Wide>
+  void launch_spin_ann(Spin_Parameters&, Dataset&, int);
+  template <bool Force>
+  struct Spin_Launch;
   void find_force(Spin_Parameters&, const float*, std::vector<Dataset>&, bool, int);
   Spin_Data& magnetic(Dataset& dataset);
   void find_additional_descriptors(Spin_Parameters&, Dataset&, int);
@@ -177,7 +188,6 @@ private:
     GPU_Vector<double> mforce;
     GPU_Vector<double> virial;
   };
-  int spin_compress_ = 0;
   int spin_projection_offset_ = 0;
   int struct_dim_ = 0;
   int num_types_ = 0;

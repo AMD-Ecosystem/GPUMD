@@ -35,36 +35,32 @@ public:
 
   DOS(const std::vector<std::string>& tokens, const std::vector<Group>& groups);
 
-  virtual void pre_run(
+  void pre_run(
     const int number_of_steps,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void end_of_step(
+  void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
-    Atom& atom,
-    Force& force);
-
-  virtual void post_run(
     Atom& atom,
     Box& box,
-    Integrate& integrate,
+    GPU_Vector<double>& thermo,
+    Force& force) override;
+
+  void post_run(
     const int number_of_steps,
     const double time_step,
-    const double temperature);
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
 
 private:
   int num_atoms_;
@@ -87,8 +83,12 @@ private:
   void copy_mass(const GPU_Vector<double>& mass);
   void copy_velocity(const int correlation_step, const GPU_Vector<double>& velocity_per_atom);
   void find_vac(const int correlation_step);
-  void normalize_vac();
-  void output_vac();
-  void find_dos();
+  void
+  normalize_vac(std::vector<double>& vacx, std::vector<double>& vacy, std::vector<double>& vacz);
+  void output_vac(
+    const std::vector<double>& vacx,
+    const std::vector<double>& vacy,
+    const std::vector<double>& vacz);
+  void find_dos(std::vector<double>& vacx, std::vector<double>& vacy, std::vector<double>& vacz);
   void output_dos();
 };

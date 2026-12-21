@@ -58,10 +58,12 @@ public:
   void init(Box& box, Atom& atom);
 
 protected:
-  double wall_pos_left;
-  double vp;
-  double k = 10;
-  std::vector<double> thermo_cpu;
-  GPU_Vector<bool> gpu_right_wall_list;
-  double thickness = 20;
+  void propagate(bool first_step, double time_step, Atom& atoms);
+
+  double wall_pos_left_;
+  double vp_;
+  double k_ = 10;
+  std::vector<double> thermo_cpu_;
+  GPU_Vector<bool> gpu_right_wall_list_;
+  double thickness_ = 20;
 };

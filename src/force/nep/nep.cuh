@@ -15,12 +15,13 @@
 
 #pragma once
 #include "force/dftd3/dftd3.cuh"
-#include "force/neighbor.cuh"
+#include "force/nep/nep_neighbor.cuh"
 #include "force/potential.cuh"
 #include "utilities/common.cuh"
 #include "utilities/gpu_vector.cuh"
 
 class RunInput;
+class NEP_Model_File;
 
 struct NEP_Data {
   GPU_Vector<float> f12x; // 3-body or manybody partial forces
@@ -40,14 +41,22 @@ struct NEP_Data {
 
 class NEP : public Potential
 {
-public:
   NEP_Data nep_data;
+  struct Small_Box_Data {
+    GPU_Vector<int> NN_radial;
+    GPU_Vector<int> NL_radial;
+    GPU_Vector<int> NN_angular;
+    GPU_Vector<int> NL_angular;
+    GPU_Vector<float> r12;
+  } small_box_data;
+
+public:
   struct ParaMB {
     bool use_typewise_cutoff_zbl = false;
     float typewise_cutoff_zbl_factor = 0.0f;
     int model_type = 0; // 0=potential, 3=temperature-dependent free energy
+    int smooth_cutoff = 1;
     float rc_radial_max = 0.0f;
-    float rc_radial_max_inv = 0.0f;
     float rc_radial[NUM_ELEMENTS];  // radial cutoff
     float rc_angular[NUM_ELEMENTS]; // angular cutoff
     int MN_radial = 200;
@@ -94,54 +103,37 @@ public:
     int num_types;
   };
 
-  struct ExpandedBox {
-    int num_cells[3];
-    float h[18];
-  };
-
-  struct Small_Box_Data {
-    GPU_Vector<int> NN_radial;
-    GPU_Vector<int> NL_radial;
-    GPU_Vector<int> NN_angular;
-    GPU_Vector<int> NL_angular;
-    GPU_Vector<float> r12;
-  } small_box_data;
-
   NEP(const char* file_potential, const int num_atoms, const RunInput& run_input);
   virtual ~NEP(void);
-  virtual void compute(
+  void compute(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
     GPU_Vector<double>& potential,
     GPU_Vector<double>& force,
-    GPU_Vector<double>& virial);
+    GPU_Vector<double>& virial,
+    const std::vector<Group>&,
+    const float temperature) override;
 
-  virtual void compute(
-    const float temperature,
-    Box& box,
-    const GPU_Vector<int>& type,
-    const GPU_Vector<double>& position,
-    GPU_Vector<double>& potential,
-    GPU_Vector<double>& force,
-    GPU_Vector<double>& virial);
-
-  const GPU_Vector<int>& get_NN_radial_ptr();
-
-  const GPU_Vector<int>& get_NL_radial_ptr();
+  bool is_temperature_dependent() const override { return paramb_.model_type == 3; }
 
 private:
-  ParaMB paramb;
-  ANN annmb;
-  ZBL zbl;
-  ExpandedBox ebox;
-  DFTD3 dftd3;
-  NeighborManager neighbor_manager;
+  ParaMB paramb_;
+  ANN annmb_{};
+  ZBL zbl_;
+  NEP_Expanded_Box ebox_;
+  DFTD3 dftd3_;
+  NeighborManager neighbor_manager_;
+  GPU_Vector<NEP_Neighbor_Error> neighbor_error_;
 
-  void update_potential(float* parameters, ANN& ann);
+  void read_model(const char* file_potential, NEP_Model_File& model);
+  void upload_parameters(const NEP_Model_File& model, ANN& ann, NEP_Data& data);
+  void resize_workspace(NEP_Data& data, size_t num_centers);
 
   template <bool use_temperature>
   void compute_impl(
+    const int N,
     const float temperature,
     Box& box,
     const GPU_Vector<int>& type,
@@ -152,6 +144,7 @@ private:
 
   template <bool use_temperature>
   void compute_small_box(
+    const int N,
     const float temperature,
     Box& box,
     const GPU_Vector<int>& type,
@@ -162,6 +155,7 @@ private:
 
   template <bool use_temperature>
   void compute_large_box(
+    const int N,
     const float temperature,
     Box& box,
     const GPU_Vector<int>& type,
@@ -170,6 +164,6 @@ private:
     GPU_Vector<double>& force,
     GPU_Vector<double>& virial);
 
-  bool has_dftd3 = false;
+  bool has_dftd3_ = false;
   void initialize_dftd3(const RunInput& run_input);
 };

@@ -20,6 +20,7 @@ Major contributors:
   Zheyong Fan: Initial implementation.
 ------------------------------------------------------------------------------*/
 
+#include "integrate/integrate.cuh"
 #include "utilities/common.cuh"
 #include "utilities/gpu_macro.cuh"
 #include "utilities/read_file.cuh"
@@ -29,13 +30,7 @@ Major contributors:
 #define NUM_OF_COMPONENTS 9
 
 void Viscosity::pre_run(
-  const int number_of_steps,
-  const double time_step,
-  Integrate& integrate,
-  std::vector<Group>& group,
-  Atom& atom,
-  Box& box,
-  Force& force)
+  const int number_of_steps, const double, Integrate&, std::vector<Group>&, Atom&, Box&, Force&)
 {
   if (compute) {
     int number_of_frames = number_of_steps / sample_interval;
@@ -43,7 +38,7 @@ void Viscosity::pre_run(
       PRINT_INPUT_ERROR("The number of viscosity correlation steps should not exceed the number of "
                         "sampled frames.\n");
     }
-    stress_all.resize(NUM_OF_COMPONENTS * number_of_frames);
+    stress_all_.resize(NUM_OF_COMPONENTS * number_of_frames);
   }
 }
 
@@ -91,17 +86,14 @@ static __global__ void gpu_sum_stress(
 
 void Viscosity::end_of_step(
   const int number_of_steps,
-  int step,
-  const int fixed_group,
-  const int move_group,
-  const double global_time,
-  const double temperature,
-  Integrate& integrate,
-  Box& box,
-  std::vector<Group>& group,
-  GPU_Vector<double>& thermo,
+  const int step,
+  const double,
+  Integrate&,
+  std::vector<Group>&,
   Atom& atom,
-  Force& force)
+  Box&,
+  GPU_Vector<double>&,
+  Force&)
 {
   if (!compute)
     return;
@@ -119,7 +111,7 @@ void Viscosity::end_of_step(
     atom.mass.data(),
     atom.velocity_per_atom.data(),
     atom.virial_per_atom.data(),
-    stress_all.data());
+    stress_all_.data());
   GPU_CHECK_KERNEL
 }
 
@@ -208,12 +200,7 @@ find_viscosity(const int Nc, const double factor, const double* correlation, dou
 }
 
 void Viscosity::post_run(
-  Atom& atom,
-  Box& box,
-  Integrate& integrate,
-  const int number_of_steps,
-  const double time_step,
-  const double temperature)
+  const int number_of_steps, const double time_step, Integrate& integrate, Atom& atom, Box& box)
 {
   if (!compute)
     return;
@@ -228,14 +215,14 @@ void Viscosity::post_run(
   GPU_Vector<double> correlation_gpu(Nc * NUM_OF_COMPONENTS);
   std::vector<double> correlation_cpu(Nc * NUM_OF_COMPONENTS);
 
-  gpu_correct_stress<<<NUM_OF_COMPONENTS, 1024>>>(Nd, stress_all.data());
+  gpu_correct_stress<<<NUM_OF_COMPONENTS, 1024>>>(Nd, stress_all_.data());
   GPU_CHECK_KERNEL
-  gpu_find_correlation<<<Nc, 128>>>(Nc, Nd, stress_all.data(), correlation_gpu.data());
+  gpu_find_correlation<<<Nc, 128>>>(Nc, Nd, stress_all_.data(), correlation_gpu.data());
   GPU_CHECK_KERNEL
 
   correlation_gpu.copy_to_host(correlation_cpu.data());
 
-  double factor = dt * 0.5 / (K_B * temperature * box.get_volume());
+  double factor = dt * 0.5 / (K_B * integrate.get_temperature2() * box.get_volume());
   factor *= PRESSURE_UNIT_CONVERSION * TIME_UNIT_CONVERSION * 1.0e-6; // Pa s
 
   find_viscosity(Nc, factor, correlation_cpu.data(), viscosity.data());

@@ -32,9 +32,10 @@ void initialize_nep_zbl(const NEP_Parameters& para, NEP_ZBL& zbl)
   zbl.typewise_cutoff_zbl_factor = para.typewise_cutoff_zbl_factor;
   zbl.enabled = para.enable_zbl;
   zbl.flexible = para.flexible_zbl;
+  zbl.smooth_cutoff = para.smooth_cutoff;
   zbl.rc_inner = para.zbl_rc_inner;
   zbl.rc_outer = para.zbl_rc_outer;
-  for (int n = 0; n < para.atomic_numbers.size(); ++n) {
+  for (size_t n = 0; n < para.atomic_numbers.size(); ++n) {
     zbl.atomic_numbers[n] = para.atomic_numbers[n]; // starting from 1
   }
   if (zbl.flexible) {
@@ -171,7 +172,7 @@ static __global__ void find_force_ZBL(
         for (int i = 0; i < 10; ++i) {
           ZBL_para[i] = zbl.para[10 * zbl_index + i];
         }
-        find_f_and_fp_zbl(ZBL_para, zizj, a_inv, d12, d12inv, f, fp);
+        find_f_and_fp_zbl(ZBL_para, zizj, a_inv, d12, d12inv, f, fp, zbl.smooth_cutoff);
       } else {
         float rc_inner = zbl.rc_inner;
         float rc_outer = zbl.rc_outer;
@@ -182,7 +183,7 @@ static __global__ void find_force_ZBL(
             rc_outer);
           rc_inner = 0.0f;
         }
-        find_f_and_fp_zbl(zizj, a_inv, rc_inner, rc_outer, d12, d12inv, f, fp);
+        find_f_and_fp_zbl(zizj, a_inv, rc_inner, rc_outer, d12, d12inv, f, fp, zbl.smooth_cutoff);
       }
       float f2 = fp * d12inv * 0.5f;
       float f12[3] = {r12[0] * f2, r12[1] * f2, r12[2] * f2};

@@ -15,15 +15,10 @@
 
 #pragma once
 
+#include "ensemble_qtb.cuh"
 #include "integrate/ensemble_mttk.cuh"
-#include "utilities/gpu_macro.cuh"
 #include <string>
 #include <vector>
-#ifdef USE_HIP
-#include <hiprand/hiprand_kernel.h>
-#else
-#include <curand_kernel.h>
-#endif
 
 class Ensemble_NPT_QTB : public Ensemble_MTTK
 {
@@ -50,31 +45,9 @@ public:
     Force& force) override;
 
 private:
-  int qtb_number_of_atoms;
-  int qtb_N_f;
-  int qtb_nfreq2;
-  int qtb_alpha;
-  int qtb_counter_mu;
-
-  double qtb_dt;
-  double qtb_h_timestep;
-  double qtb_fric_coef;
-  double qtb_f_max_natural;
-  double qtb_last_filter_temperature;
-  double qtb_f_max = 200.0;
-
-  std::vector<double> qtb_time_H_host;
-  GPU_Vector<double> qtb_time_H_device;
-  GPU_Vector<double> qtb_random_array_0;
-  GPU_Vector<double> qtb_random_array_1;
-  GPU_Vector<double> qtb_random_array_2;
-  GPU_Vector<double> qtb_fran;
-  GPU_Vector<gpurandState> qtb_curand_states;
-
-  void init_qtb(const Atom& atom);
-  void qtb_update_time_filter(const double target_temperature);
-  void qtb_refresh_colored_random_force(const Atom& atom);
-  void qtb_apply_half_step(Atom& atom);
+  QTB_Bath bath_;
+  int qtb_N_f_;
+  double qtb_f_max_ = 200.0;
 
 protected:
   void init_mttk(

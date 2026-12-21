@@ -15,7 +15,9 @@
 
 #pragma once
 #include "force/ewald.cuh"
-#include "force/neighbor.cuh"
+#include "force/nep/nep_neighbor.cuh"
+#include "force/nep_charge/data.cuh"
+#include "force/nep_slab.cuh"
 #include "force/potential.cuh"
 #include "pppm.cuh"
 #include "utilities/common.cuh"
@@ -23,46 +25,15 @@
 
 class RunInput;
 
-struct NEP_Charge_VDW_Data {
-  GPU_Vector<float> f12x; // 3-body or manybody partial forces
-  GPU_Vector<float> f12y; // 3-body or manybody partial forces
-  GPU_Vector<float> f12z; // 3-body or manybody partial forces
-  GPU_Vector<float> Fp;
-  GPU_Vector<float> sum_fxyz;
-  GPU_Vector<double> energy_reference;
-  GPU_Vector<int> NN_radial;    // radial neighbor list
-  GPU_Vector<int> NL_radial;    // radial neighbor list
-  GPU_Vector<int> NN_angular;   // angular neighbor list
-  GPU_Vector<int> NL_angular;   // angular neighbor list
-  GPU_Vector<float> parameters; // parameters in the model
-  std::vector<int> cpu_NN_radial;
-  std::vector<int> cpu_NN_angular;
-  GPU_Vector<float> kx;
-  GPU_Vector<float> ky;
-  GPU_Vector<float> kz;
-  GPU_Vector<float> G_vdw;
-  GPU_Vector<float> G_vdw_virial;
-  GPU_Vector<float> S_real;
-  GPU_Vector<float> S_imag;
-  GPU_Vector<float> D_real;
-  GPU_Vector<float> charge;
-  GPU_Vector<float> charge_derivative;
-  GPU_Vector<float> C6;            // positive vdW amplitude sqrt(C6), as in training
-  GPU_Vector<float> C6_derivative; // derivative of the amplitude with respect to descriptor
-  GPU_Vector<float> D_C6;
-  GPU_Vector<float> bec; // BEC
-};
-
 class NEP_Charge_VDW : public Potential
 {
 public:
-  using Potential::compute;
-
-  NEP_Charge_VDW_Data nep_data;
+  NEP_Charge_Data nep_data;
 
   struct ParaMB {
     bool use_typewise_cutoff_zbl = false;
     bool has_charge = false;
+    int smooth_cutoff = 1;
     float typewise_cutoff_zbl_factor = 0.0f;
     float rc_radial = 0.0f; // maximum radial cutoff
     float rc_radial_type[NUM_ELEMENTS];
@@ -110,11 +81,6 @@ public:
     int atomic_numbers[NUM_ELEMENTS];
   };
 
-  struct ExpandedBox {
-    int num_cells[3];
-    float h[18];
-  };
-
   struct Small_Box_Data {
     GPU_Vector<int> NN_radial;
     GPU_Vector<int> NL_radial;
@@ -130,35 +96,38 @@ public:
 
   NEP_Charge_VDW(const char* file_potential, const int num_atoms, const RunInput& run_input);
   virtual ~NEP_Charge_VDW(void);
-  virtual void compute(
+  void compute(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
     GPU_Vector<double>& potential,
     GPU_Vector<double>& force,
-    GPU_Vector<double>& virial);
-
-  const GPU_Vector<int>& get_NN_radial_ptr();
-
-  const GPU_Vector<int>& get_NL_radial_ptr();
+    GPU_Vector<double>& virial,
+    const std::vector<Group>&,
+    const float) override;
 
   GPU_Vector<float>& get_charge_reference();
 
   GPU_Vector<float>& get_bec_reference();
 
 private:
-  ParaMB paramb;
-  ANN annmb;
-  ZBL zbl;
-  ExpandedBox ebox;
-  Charge_Para charge_para;
-  Ewald ewald;
-  PPPM_VDW pppm;
-  NeighborManager neighbor_manager;
+  ParaMB paramb_;
+  ANN annmb_;
+  ZBL zbl_;
+  NEP_Expanded_Box ebox_;
+  Charge_Para charge_para_;
+  Ewald ewald_;
+  Ewald ewald_vdw_{Ewald::Channel::Dispersion};
+  PPPM_VDW pppm_;
+  NeighborManager neighbor_manager_;
+  GPU_Vector<NEP_Neighbor_Error> neighbor_error_;
+  NEP_Slab slab_;
 
   void update_potential(float* parameters, ANN& ann);
 
   void compute_small_box(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
@@ -167,23 +136,13 @@ private:
     GPU_Vector<double>& virial);
 
   void compute_large_box(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
     GPU_Vector<double>& potential,
     GPU_Vector<double>& force,
     GPU_Vector<double>& virial);
-
-  int num_kpoints = 0;
-  double kpoint_box[9] = {0.0};
-  void find_k_and_G(const double* box);
-
-  void find_force_vdw(
-    const int N,
-    const GPU_Vector<double>& position_per_atom,
-    GPU_Vector<double>& potential_per_atom,
-    GPU_Vector<double>& force_per_atom,
-    GPU_Vector<double>& virial_per_atom);
 
   void find_force_kspace(
     const int N,
@@ -193,9 +152,9 @@ private:
     GPU_Vector<double>& force_per_atom,
     GPU_Vector<double>& virial_per_atom);
 
-  bool need_bec = false;
+  bool need_bec_ = false;
   void check_need_bec(const RunInput& run_input);
-  bool use_pppm = true; // use PPPM by default
-  double pppm_spacing;
+  bool use_pppm_ = true; // use PPPM by default
+  double pppm_spacing_;
   void check_ewald_pppm(const RunInput& run_input);
 };

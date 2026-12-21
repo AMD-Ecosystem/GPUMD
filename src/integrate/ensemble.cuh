@@ -128,6 +128,12 @@ public:
   void find_thermo(
     const double volume,
     const std::vector<Group>& group,
+    const Atom& atom,
+    GPU_Vector<double>& thermo);
+
+  void find_thermo(
+    const double volume,
+    const std::vector<Group>& group,
     const GPU_Vector<double>& mass,
     const GPU_Vector<double>& potential_per_atom,
     const GPU_Vector<double>& velocity_per_atom,
@@ -145,7 +151,7 @@ public:
   int move_group = -1;  // ID of the group in which the atoms will move with a constant velocity
   int fixed_grouping_method = 0;
   int move_grouping_method = 0;
-  double move_velocity[3];
+  double move_velocity[3] = {};
   double temperature; // target temperature at a specific time
   double delta_temperature;
   double target_pressure[6];
@@ -180,25 +186,13 @@ protected:
     const bool is_step1,
     const double time_step,
     const std::vector<Group>& group,
-    const GPU_Vector<double>& mass,
-    const GPU_Vector<double>& force_per_atom,
-    GPU_Vector<double>& position_per_atom,
-    GPU_Vector<double>& velocity_per_atom,
+    Atom& atom,
     const gpuStream_t stream = nullptr);
-
-#ifdef USE_NEPCG
-  void velocity_verlet_cg(
-    const bool is_step1,
-    const double time_step,
-    const std::vector<Group>& group,
-    const GPU_Vector<double>& mass,
-    const GPU_Vector<double>& force_per_atom,
-    GPU_Vector<double>& position_per_atom,
-    GPU_Vector<double>& velocity_per_atom);
-#endif
 
   void velocity_verlet_v(const double time_step, const std::vector<Group>& group, Atom& atom);
   void velocity_verlet_x(const double time_step, const std::vector<Group>& group, Atom& atom);
+
+  void scale_positions_npt(Atom& atom, const double* factors);
 
   void scale_velocity_global(const double factor, GPU_Vector<double>& velocity_per_atom);
 

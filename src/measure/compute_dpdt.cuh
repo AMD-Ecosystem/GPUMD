@@ -24,45 +24,41 @@ public:
 
   int sample_interval;
 
-  virtual void pre_run(
+  void pre_run(
     const int number_of_steps,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void end_of_step(
+  void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
-    Atom& atom,
-    Force& force);
-
-  virtual void post_run(
     Atom& atom,
     Box& box,
-    Integrate& integrate,
+    GPU_Vector<double>& thermo,
+    Force& force) override;
+
+  void post_run(
     const int number_of_steps,
     const double time_step,
-    const double temperature);
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
 
   void parse(const std::vector<std::string>& tokens, bool is_nep_charge);
 
 private:
-  GPU_Vector<float> gpu_dpdt_per_atom;
-  GPU_Vector<float> gpu_dpdt_total;
-  std::vector<float> cpu_dpdt_total;
-  double p_integral[3];
-  double p_integral_dt;
-  double p_integral_time;
-  FILE* fid;
+  GPU_Vector<float> gpu_dpdt_per_atom_;
+  GPU_Vector<float> gpu_dpdt_total_;
+  std::vector<float> cpu_dpdt_total_;
+  double p_integral_[3];
+  double p_integral_dt_;
+  double p_integral_time_;
+  FILE* fid_;
 };

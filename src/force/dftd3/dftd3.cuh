@@ -36,7 +36,6 @@ public:
 
   DFTD3_Para dftd3_para;
 
-  bool enabled = false;
   float rc_radial = 15.0;
   float rc_angular = 10.0;
   GPU_Vector<float> cn_w;
@@ -66,6 +65,7 @@ public:
   ExpandedBox ebox;
 
   void compute_small_box(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position_per_atom,
@@ -74,6 +74,7 @@ public:
     GPU_Vector<double>& virial_per_atom);
 
   void compute_large_box(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position_per_atom,
@@ -82,6 +83,7 @@ public:
     GPU_Vector<double>& virial_per_atom);
 
   void compute(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position_per_atom,
@@ -93,11 +95,13 @@ public:
     std::string& ex_functional,
     const float rc_radial,
     const float rc_angular,
-    const std::string& potential_file_name,
+    const int num_types,
+    const int* atomic_numbers,
     const std::string& damping = "bj");
 
 private:
-  bool elements_checked = false;
-  void check_elements(const GPU_Vector<int>& type);
+  bool elements_checked_ = false;
+  void check_elements(const int N, const GPU_Vector<int>& type);
+  GPU_Vector<int> overflow_atom_;
   GPU_Exclusive_Scan cell_scan_;
 };

@@ -23,24 +23,24 @@ Major contributors:
 
 #include "compute_heat.cuh"
 #include "hac.cuh"
+#include "integrate/integrate.cuh"
 #include "utilities/common.cuh"
 #include "utilities/gpu_macro.cuh"
 #include "utilities/read_file.cuh"
 #include <vector>
 
 #define NUM_OF_HEAT_COMPONENTS 5
-#define FILE_NAME_LENGTH 200
 #define DIM 3
 
 // Allocate memory for recording heat current data
 void HAC::pre_run(
   const int number_of_steps,
-  const double time_step,
-  Integrate& integrate,
-  std::vector<Group>& group,
+  const double,
+  Integrate&,
+  std::vector<Group>&,
   Atom& atom,
-  Box& box,
-  Force& force)
+  Box&,
+  Force&)
 {
   if (compute) {
     int number_of_frames = number_of_steps / sample_interval;
@@ -48,7 +48,7 @@ void HAC::pre_run(
       PRINT_INPUT_ERROR(
         "The number of HAC correlation steps should not exceed the number of sampled frames.\n");
     }
-    heat_all.resize(NUM_OF_HEAT_COMPONENTS * number_of_frames);
+    heat_all_.resize(NUM_OF_HEAT_COMPONENTS * number_of_frames);
     atom.heat_per_atom.resize(atom.number_of_atoms * 5);
   }
 }
@@ -87,17 +87,14 @@ gpu_sum_heat(const int N, const int Nd, const int nd, const double* g_heat, doub
 // sample heat current data for HAC calculations.
 void HAC::end_of_step(
   const int number_of_steps,
-  int step,
-  const int fixed_group,
-  const int move_group,
-  const double global_time,
-  const double temperature,
-  Integrate& integrate,
-  Box& box,
-  std::vector<Group>& group,
-  GPU_Vector<double>& thermo,
+  const int step,
+  const double,
+  Integrate&,
+  std::vector<Group>&,
   Atom& atom,
-  Force& force)
+  Box&,
+  GPU_Vector<double>&,
+  Force&)
 {
   if (!compute)
     return;
@@ -111,7 +108,7 @@ void HAC::end_of_step(
   int nd = (step + 1) / sample_interval - 1;
   int Nd = number_of_steps / sample_interval;
   gpu_sum_heat<<<NUM_OF_HEAT_COMPONENTS, 1024>>>(
-    N, Nd, nd, atom.heat_per_atom.data(), heat_all.data());
+    N, Nd, nd, atom.heat_per_atom.data(), heat_all_.data());
   GPU_CHECK_KERNEL
 }
 
@@ -187,12 +184,7 @@ static void find_rtc(const int Nc, const double factor, const double* hac, doubl
 // Calculate HAC (heat current auto-correlation function)
 // and RTC (running thermal conductivity)
 void HAC::post_run(
-  Atom& atom,
-  Box& box,
-  Integrate& integrate,
-  const int number_of_steps,
-  const double time_step,
-  const double temperature)
+  const int number_of_steps, const double time_step, Integrate& integrate, Atom&, Box& box)
 {
   if (!compute)
     return;
@@ -209,11 +201,12 @@ void HAC::post_run(
   std::vector<double> hac_cpu(Nc * NUM_OF_HEAT_COMPONENTS);
 
   // Here, the block size is fixed to 128, which is a good choice
-  gpu_find_hac<<<Nc, 128>>>(Nc, Nd, heat_all.data(), hac_gpu.data());
+  gpu_find_hac<<<Nc, 128>>>(Nc, Nd, heat_all_.data(), hac_gpu.data());
   GPU_CHECK_KERNEL
 
   hac_gpu.copy_to_host(hac_cpu.data());
 
+  const double temperature = integrate.get_temperature2();
   double factor = dt * 0.5 / (K_B * temperature * temperature * box.get_volume());
   factor *= KAPPA_UNIT_CONVERSION;
 

@@ -27,8 +27,7 @@ Major contributors:
 #include "utilities/gpu_macro.cuh"
 #include "utilities/gpu_vector.cuh"
 #include "utilities/read_file.cuh"
-#include <cstring>
-#include <iostream>
+#include <fstream>
 #include <vector>
 
 static void __global__ add_efield(
@@ -209,7 +208,7 @@ Add_Efield::Add_Efield(
   if (grouping_method_ < 0) {
     PRINT_INPUT_ERROR("grouping method should >= 0.\n");
   }
-  if (grouping_method_ >= group.size()) {
+  if (static_cast<size_t>(grouping_method_) >= group.size()) {
     PRINT_INPUT_ERROR("grouping method should < maximum number of grouping methods.\n");
   }
 

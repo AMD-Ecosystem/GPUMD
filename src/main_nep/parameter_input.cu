@@ -41,7 +41,7 @@ ParameterInput::ParameterInput()
       continue;
     }
     std::vector<const char*> param(tokens.size());
-    for (int n = 0; n < tokens.size(); ++n) {
+    for (size_t n = 0; n < tokens.size(); ++n) {
       param[n] = tokens[n].c_str();
     }
     if (tokens[0] == "model") {
@@ -63,7 +63,7 @@ ParameterInput::ParameterInput()
   if (has_spin_version && model != "nep_spin") {
     PRINT_INPUT_ERROR("spin_version requires model nep_spin.");
   }
-  if (is_flip_charge_set && !charge_mode && !charge_vdw) {
+  if (is_flip_charge_set_ && !charge_mode && !charge_vdw) {
     PRINT_INPUT_ERROR("flip_charge is only supported for charge models.");
   }
 }
@@ -105,10 +105,10 @@ void ParameterInput::parse_model(const char** param, int num_param)
 
 void ParameterInput::parse_flip_charge(const char** param, int num_param)
 {
-  if (is_flip_charge_set) {
+  if (is_flip_charge_set_) {
     PRINT_INPUT_ERROR("Specify flip_charge only once.");
   }
-  is_flip_charge_set = true;
+  is_flip_charge_set_ = true;
   if (num_param != 2) {
     PRINT_INPUT_ERROR("flip_charge should have one parameter.");
   }

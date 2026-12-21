@@ -35,80 +35,14 @@ Major contributors:
 ------------------------------------------------------------------------------------------------------------------------------*/
 
 #include "ensemble_heat_hybrid.cuh"
+#include "ensemble_nhc.cuh"
 #include "langevin_utilities.cuh"
 #include "utilities/common.cuh"
 #include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
 #include "utilities/read_file.cuh"
 #include <cstdlib>
-#include <cstring>
 #define DIM 3
-
-static double nhc(
-  int M,
-  double* pos_eta,
-  double* vel_eta,
-  double* mas_eta,
-  double Ek2,
-  double kT,
-  double dN,
-  double dt2_particle)
-{
-  int n_sy = 7;
-  int n_respa = 4;
-  const double w[7] = {
-    0.784513610477560,
-    0.235573213359357,
-    -1.17767998417887,
-    1.31518632068391,
-    -1.17767998417887,
-    0.235573213359357,
-    0.784513610477560};
-
-  double factor = 1.0;
-
-  for (int n1 = 0; n1 < n_sy; n1++) {
-    double dt2 = dt2_particle * w[n1] / n_respa;
-    double dt4 = dt2 * 0.5;
-    double dt8 = dt4 * 0.5;
-    for (int n2 = 0; n2 < n_respa; n2++) {
-      double G = vel_eta[M - 2] * vel_eta[M - 2] / mas_eta[M - 2] - kT;
-      vel_eta[M - 1] += dt4 * G;
-
-      for (int m = M - 2; m >= 0; m--) {
-        double tmp = exp(-dt8 * vel_eta[m + 1] / mas_eta[m + 1]);
-        if (m == 0) {
-          G = Ek2 - dN * kT;
-        } else {
-          G = vel_eta[m - 1] * vel_eta[m - 1] / mas_eta[m - 1] - kT;
-        }
-        vel_eta[m] = tmp * (tmp * vel_eta[m] + dt4 * G);
-      }
-
-      for (int m = M - 1; m >= 0; m--) {
-        pos_eta[m] += dt2 * vel_eta[m] / mas_eta[m];
-      }
-
-      double factor_local = exp(-dt2 * vel_eta[0] / mas_eta[0]);
-      Ek2 *= factor_local * factor_local;
-      factor *= factor_local;
-
-      for (int m = 0; m < M - 1; m++) {
-        double tmp = exp(-dt8 * vel_eta[m + 1] / mas_eta[m + 1]);
-        if (m == 0) {
-          G = Ek2 - dN * kT;
-        } else {
-          G = vel_eta[m - 1] * vel_eta[m - 1] / mas_eta[m - 1] - kT;
-        }
-        vel_eta[m] = tmp * (tmp * vel_eta[m] + dt4 * G);
-      }
-
-      G = vel_eta[M - 2] * vel_eta[M - 2] / mas_eta[M - 2] - kT;
-      vel_eta[M - 1] += dt4 * G;
-    }
-  }
-  return factor;
-}
 
 static __global__ void gpu_scale_velocity_n_groups(
   const int number_of_particles,
@@ -191,24 +125,24 @@ Ensemble_Heat_Hybrid::Ensemble_Heat_Hybrid(
     PRINT_INPUT_ERROR("ensemble heat_hybrid needs at least 7 parameters.");
   }
 
-  num_thermostats = 0;
-  while (num_thermostats + 2 < num_param) {
-    const std::string& type_str = tokens[2 + num_thermostats];
+  num_thermostats_ = 0;
+  while (num_thermostats_ + 2 < num_param) {
+    const std::string& type_str = tokens[2 + num_thermostats_];
     if (type_str == "nhc") {
-      thermostat_type.push_back(0);
-      ++num_thermostats;
+      thermostat_type_.push_back(0);
+      ++num_thermostats_;
     } else if (type_str == "lan") {
-      thermostat_type.push_back(1);
-      ++num_thermostats;
+      thermostat_type_.push_back(1);
+      ++num_thermostats_;
     } else {
       break;
     }
   }
-  if (num_thermostats < 2) {
+  if (num_thermostats_ < 2) {
     PRINT_INPUT_ERROR("Heat-hybrid needs at least 2 thermostats.");
   }
 
-  int idx = 2 + num_thermostats;
+  int idx = 2 + num_thermostats_;
   if (idx >= num_param || !is_valid_real(tokens[idx], &temperature)) {
     PRINT_INPUT_ERROR("Temperature should be a number.");
   }
@@ -217,12 +151,12 @@ Ensemble_Heat_Hybrid::Ensemble_Heat_Hybrid(
   }
   ++idx;
 
-  coupling.resize(num_thermostats);
-  for (int n = 0; n < num_thermostats; ++n) {
-    if (idx >= num_param || !is_valid_real(tokens[idx], &coupling[n])) {
+  coupling_.resize(num_thermostats_);
+  for (int n = 0; n < num_thermostats_; ++n) {
+    if (idx >= num_param || !is_valid_real(tokens[idx], &coupling_[n])) {
       PRINT_INPUT_ERROR("Heat-hybrid damping parameter should be a number.");
     }
-    if (coupling[n] < 1.0) {
+    if (coupling_[n] < 1.0) {
       PRINT_INPUT_ERROR("Heat-hybrid damping parameter should >= 1.");
     }
     ++idx;
@@ -236,9 +170,9 @@ Ensemble_Heat_Hybrid::Ensemble_Heat_Hybrid(
   }
   ++idx;
 
-  label.resize(num_thermostats);
-  for (int n = 0; n < num_thermostats; ++n) {
-    if (idx >= num_param || !is_valid_int(tokens[idx], &label[n])) {
+  label_.resize(num_thermostats_);
+  for (int n = 0; n < num_thermostats_; ++n) {
+    if (idx >= num_param || !is_valid_int(tokens[idx], &label_[n])) {
       PRINT_INPUT_ERROR("Group ID for thermostat should be an integer.");
     }
     ++idx;
@@ -247,99 +181,97 @@ Ensemble_Heat_Hybrid::Ensemble_Heat_Hybrid(
   if (group.empty()) {
     PRINT_INPUT_ERROR("Cannot heat/cold without grouping method.");
   }
-  for (int n = 0; n < num_thermostats; ++n) {
-    if (label[n] < 0 || label[n] >= group[0].number) {
+  for (int n = 0; n < num_thermostats_; ++n) {
+    if (label_[n] < 0 || label_[n] >= group[0].number) {
       PRINT_INPUT_ERROR("Group ID for heat thermostat is out of range.");
     }
-    if (group[0].cpu_size[label[n]] <= 0) {
+    if (group[0].cpu_size[label_[n]] <= 0) {
       PRINT_INPUT_ERROR("Heat thermostat group cannot be empty.");
     }
   }
-  for (int i = 0; i < num_thermostats; ++i) {
-    for (int j = i + 1; j < num_thermostats; ++j) {
-      if (label[i] == label[j]) {
+  for (int i = 0; i < num_thermostats_; ++i) {
+    for (int j = i + 1; j < num_thermostats_; ++j) {
+      if (label_[i] == label_[j]) {
         PRINT_INPUT_ERROR("Heat thermostats must use different groups.");
       }
     }
   }
 
   printf("Integrate with hybrid heating and cooling for this run.\n");
-  printf("    Number of thermostats: %d\n", num_thermostats);
-  for (int n = 0; n < num_thermostats; ++n) {
+  printf("    Number of thermostats: %d\n", num_thermostats_);
+  for (int n = 0; n < num_thermostats_; ++n) {
     printf(
       "    Thermostat %d: %s, group %d, tau = %g time_step, T = %g K\n",
       n + 1,
-      thermostat_type[n] == 0 ? "NHC" : "Langevin",
-      label[n],
-      coupling[n],
+      thermostat_type_[n] == 0 ? "NHC" : "Langevin",
+      label_[n],
+      coupling_[n],
       target_temperature(n));
   }
   printf("    Average temperature: %g K\n", temperature);
   printf("    Delta T: %g K\n", delta_temperature);
-  printf("    Hot thermostat (T = %g K) is group %d\n", temperature + delta_temperature, label[0]);
-  for (int n = 1; n < num_thermostats; ++n) {
+  printf("    Hot thermostat (T = %g K) is group %d\n", temperature + delta_temperature, label_[0]);
+  for (int n = 1; n < num_thermostats_; ++n) {
     printf(
       "    Cold thermostat %d (T = %g K) is group %d\n",
       n,
       temperature - delta_temperature,
-      label[n]);
+      label_[n]);
   }
 }
 
 void Ensemble_Heat_Hybrid::initialize_run(
   const double time_step, Atom&, Box&, const std::vector<Group>& group)
 {
-  size.resize(num_thermostats);
-  offset.resize(num_thermostats);
-  for (int i = 0; i < num_thermostats; ++i) {
-    size[i] = group[0].cpu_size[label[i]];
-    offset[i] = group[0].cpu_size_sum[label[i]];
+  size_.resize(num_thermostats_);
+  offset_.resize(num_thermostats_);
+  for (int i = 0; i < num_thermostats_; ++i) {
+    size_[i] = group[0].cpu_size[label_[i]];
+    offset_[i] = group[0].cpu_size_sum[label_[i]];
   }
 
   // Resize vectors
-  c1.resize(num_thermostats);
-  c2.resize(num_thermostats);
-  curand_states.resize(num_thermostats);
-  energy_transferred_n.resize(num_thermostats, 0.0);
+  c1_.resize(num_thermostats_);
+  c2_.resize(num_thermostats_);
+  curand_states_.resize(num_thermostats_);
+  energy_transferred_n.resize(num_thermostats_, 0.0);
 
   // Resize NHC arrays
-  pos_nhc.resize(num_thermostats * NOSE_HOOVER_CHAIN_LENGTH);
-  vel_nhc.resize(num_thermostats * NOSE_HOOVER_CHAIN_LENGTH);
-  mas_nhc.resize(num_thermostats * NOSE_HOOVER_CHAIN_LENGTH);
+  pos_nhc_.resize(num_thermostats_ * NOSE_HOOVER_CHAIN_LENGTH);
+  vel_nhc_.resize(num_thermostats_ * NOSE_HOOVER_CHAIN_LENGTH);
+  mas_nhc_.resize(num_thermostats_ * NOSE_HOOVER_CHAIN_LENGTH);
 
-  for (int i = 0; i < num_thermostats; i++) {
+  for (int i = 0; i < num_thermostats_; i++) {
     double target = target_temperature(i);
-    if (thermostat_type[i] == 0) {
-      has_nhc = true;
-      nhc_labels.push_back(label[i]);
-      double* pos_eta = get_nhc_pos(i);
-      double* vel_eta = get_nhc_vel(i);
-      double* mas_eta = get_nhc_mas(i);
-      double tau = time_step * coupling[i];
-      for (int m = 0; m < NOSE_HOOVER_CHAIN_LENGTH; m++) {
-        pos_eta[m] = 0.0;
-        vel_eta[m] = (m % 2 == 0) ? 1.0 : -1.0;
-        mas_eta[m] = K_B * target * tau * tau;
-      }
-      mas_eta[0] *= DIM * size[i];
+    if (thermostat_type_[i] == 0) {
+      has_nhc_ = true;
+      nhc_labels_.push_back(label_[i]);
+      initialize_nhc(
+        NOSE_HOOVER_CHAIN_LENGTH,
+        get_nhc_pos(i),
+        get_nhc_vel(i),
+        get_nhc_mas(i),
+        K_B * target,
+        (double)DIM * size_[i],
+        time_step * coupling_[i]);
     } else {
-      has_lan = true;
-      c1[i] = exp(-0.5 / coupling[i]);
-      c2[i] = sqrt((1.0 - c1[i] * c1[i]) * K_B * target);
-      curand_states[i].resize(size[i]);
-      initialize_curand_states<<<(size[i] - 1) / 128 + 1, 128>>>(
-        curand_states[i].data(), size[i], rand());
+      has_lan_ = true;
+      c1_[i] = exp(-0.5 / coupling_[i]);
+      c2_[i] = sqrt((1.0 - c1_[i] * c1_[i]) * K_B * target);
+      curand_states_[i].resize(size_[i]);
+      initialize_curand_states<<<(size_[i] - 1) / 128 + 1, 128>>>(
+        curand_states_[i].data(), size_[i], rand());
       GPU_CHECK_KERNEL
     }
   }
 
   initialize_group_kinetic_energy_workspace(group[0].number);
-  if (has_nhc) {
+  if (has_nhc_) {
     initialize_group_com_velocity_workspace(group[0].number);
-    nhc_factors.resize(nhc_labels.size());
-    gpu_nhc_labels.resize(nhc_labels.size());
-    gpu_nhc_factors.resize(nhc_factors.size());
-    gpu_nhc_labels.copy_from_host(nhc_labels.data());
+    nhc_factors_.resize(nhc_labels_.size());
+    gpu_nhc_labels_.resize(nhc_labels_.size());
+    gpu_nhc_factors_.resize(nhc_factors_.size());
+    gpu_nhc_labels_.copy_from_host(nhc_labels_.data());
   }
 }
 
@@ -350,17 +282,17 @@ double Ensemble_Heat_Hybrid::target_temperature(int index) const
 
 double* Ensemble_Heat_Hybrid::get_nhc_pos(int index)
 {
-  return pos_nhc.data() + index * NOSE_HOOVER_CHAIN_LENGTH;
+  return pos_nhc_.data() + index * NOSE_HOOVER_CHAIN_LENGTH;
 }
 
 double* Ensemble_Heat_Hybrid::get_nhc_vel(int index)
 {
-  return vel_nhc.data() + index * NOSE_HOOVER_CHAIN_LENGTH;
+  return vel_nhc_.data() + index * NOSE_HOOVER_CHAIN_LENGTH;
 }
 
 double* Ensemble_Heat_Hybrid::get_nhc_mas(int index)
 {
-  return mas_nhc.data() + index * NOSE_HOOVER_CHAIN_LENGTH;
+  return mas_nhc_.data() + index * NOSE_HOOVER_CHAIN_LENGTH;
 }
 
 void Ensemble_Heat_Hybrid::integrate_heat_hybrid_half(
@@ -372,7 +304,7 @@ void Ensemble_Heat_Hybrid::integrate_heat_hybrid_half(
   const int number_of_atoms = mass.size();
   const int number_of_groups = group[0].number;
 
-  if (has_nhc) {
+  if (has_nhc_) {
     std::vector<double>& ek2 = group_kinetic_energy_cpu_;
     GPU_Vector<double>& vcx = group_com_velocity_x_;
     GPU_Vector<double>& vcy = group_com_velocity_y_;
@@ -383,31 +315,31 @@ void Ensemble_Heat_Hybrid::integrate_heat_hybrid_half(
     ke.copy_to_host(ek2.data());
 
     int nhc_index = 0;
-    for (int i = 0; i < num_thermostats; i++) {
-      if (thermostat_type[i] == 0) {
+    for (int i = 0; i < num_thermostats_; i++) {
+      if (thermostat_type_[i] == 0) {
         double* pos_eta = get_nhc_pos(i);
         double* vel_eta = get_nhc_vel(i);
         double* mas_eta = get_nhc_mas(i);
         double kT = K_B * target_temperature(i);
-        double dN = (double)DIM * size[i];
+        double dN = (double)DIM * size_[i];
         double factor = nhc(
           NOSE_HOOVER_CHAIN_LENGTH,
           pos_eta,
           vel_eta,
           mas_eta,
-          ek2[label[i]],
+          ek2[label_[i]],
           kT,
           dN,
           time_step * 0.5);
-        energy_transferred_n[i] += ek2[label[i]] * 0.5 * (1.0 - factor * factor);
-        nhc_factors[nhc_index++] = factor;
+        energy_transferred_n[i] += ek2[label_[i]] * 0.5 * (1.0 - factor * factor);
+        nhc_factors_[nhc_index++] = factor;
       }
     }
 
-    gpu_nhc_factors.copy_from_host(nhc_factors.data());
+    gpu_nhc_factors_.copy_from_host(nhc_factors_.data());
     scale_velocity_groups(
-      gpu_nhc_factors,
-      gpu_nhc_labels,
+      gpu_nhc_factors_,
+      gpu_nhc_labels_,
       vcx.data(),
       vcy.data(),
       vcz.data(),
@@ -416,7 +348,7 @@ void Ensemble_Heat_Hybrid::integrate_heat_hybrid_half(
       velocity_per_atom);
   }
 
-  if (has_lan) {
+  if (has_lan_) {
     std::vector<double>& ek2 = group_kinetic_energy_cpu_;
     GPU_Vector<double>& ke = group_kinetic_energy_;
 
@@ -432,21 +364,21 @@ void Ensemble_Heat_Hybrid::integrate_heat_hybrid_half(
     GPU_CHECK_KERNEL
 
     ke.copy_to_host(ek2.data());
-    for (int i = 0; i < num_thermostats; i++) {
-      if (thermostat_type[i] == 1) {
-        energy_transferred_n[i] += ek2[label[i]] * 0.5;
+    for (int i = 0; i < num_thermostats_; i++) {
+      if (thermostat_type_[i] == 1) {
+        energy_transferred_n[i] += ek2[label_[i]] * 0.5;
       }
     }
 
-    for (int i = 0; i < num_thermostats; i++) {
-      if (thermostat_type[i] == 1) {
-        gpu_langevin<<<(size[i] - 1) / 128 + 1, 128>>>(
-          curand_states[i].data(),
-          size[i],
-          offset[i],
+    for (int i = 0; i < num_thermostats_; i++) {
+      if (thermostat_type_[i] == 1) {
+        gpu_langevin<<<(size_[i] - 1) / 128 + 1, 128>>>(
+          curand_states_[i].data(),
+          size_[i],
+          offset_[i],
           group[0].contents.data(),
-          c1[i],
-          c2[i],
+          c1_[i],
+          c2_[i],
           mass.data(),
           velocity_per_atom.data(),
           velocity_per_atom.data() + number_of_atoms,
@@ -467,9 +399,9 @@ void Ensemble_Heat_Hybrid::integrate_heat_hybrid_half(
     GPU_CHECK_KERNEL
 
     ke.copy_to_host(ek2.data());
-    for (int i = 0; i < num_thermostats; i++) {
-      if (thermostat_type[i] == 1) {
-        energy_transferred_n[i] -= ek2[label[i]] * 0.5;
+    for (int i = 0; i < num_thermostats_; i++) {
+      if (thermostat_type_[i] == 1) {
+        energy_transferred_n[i] -= ek2[label_[i]] * 0.5;
       }
     }
   }
@@ -477,41 +409,27 @@ void Ensemble_Heat_Hybrid::integrate_heat_hybrid_half(
 
 void Ensemble_Heat_Hybrid::compute1(
   const double time_step,
-  const int step,
-  const int number_of_steps,
+  const int,
+  const int,
   const std::vector<Group>& group,
-  Box& box,
+  Box&,
   Atom& atom,
-  GPU_Vector<double>& thermo)
+  GPU_Vector<double>&)
 {
   integrate_heat_hybrid_half(time_step, group, atom.mass, atom.velocity_per_atom);
-  velocity_verlet(
-    true,
-    time_step,
-    group,
-    atom.mass,
-    atom.force_per_atom,
-    atom.position_per_atom,
-    atom.velocity_per_atom);
+  velocity_verlet(true, time_step, group, atom);
 }
 
 void Ensemble_Heat_Hybrid::compute2(
   const double time_step,
-  const int step,
-  const int number_of_steps,
+  const int,
+  const int,
   const std::vector<Group>& group,
-  Box& box,
+  Box&,
   Atom& atom,
-  GPU_Vector<double>& thermo,
-  Force& force)
+  GPU_Vector<double>&,
+  Force&)
 {
-  velocity_verlet(
-    false,
-    time_step,
-    group,
-    atom.mass,
-    atom.force_per_atom,
-    atom.position_per_atom,
-    atom.velocity_per_atom);
+  velocity_verlet(false, time_step, group, atom);
   integrate_heat_hybrid_half(time_step, group, atom.mass, atom.velocity_per_atom);
 }

@@ -17,16 +17,15 @@
 
 #include "ensemble_bdp_replica.cuh"
 #include "force/replica/replica_force.cuh"
-#include "gpu_stream.cuh"
 #include "model/atom.cuh"
 #include "model/box.cuh"
 #include "model/group.cuh"
 #include "utilities/error.cuh"
 #include "utilities/gpu_pinned_vector.cuh"
+#include "utilities/gpu_stream.cuh"
 #include <condition_variable>
 #include <cstdio>
 #include <fstream>
-#include <functional>
 #include <istream>
 #include <memory>
 #include <mutex>
@@ -240,7 +239,12 @@ struct Device_Context {
 class Replica_Runtime
 {
 public:
-  using Slot_Initializer = std::function<void(Replica_Slot&)>;
+  class Slot_Initializer
+  {
+  public:
+    virtual ~Slot_Initializer() = default;
+    virtual void initialize_slot(Replica_Slot& slot) = 0;
+  };
 
   Replica_Runtime(
     const std::vector<std::vector<std::string>>& potential_commands,
@@ -257,7 +261,7 @@ public:
   // Batched integration (one concatenated system per GPU) is chosen in initialize: on when a GPU
   // holds at least two replicas and either at most 5000 atoms per replica or at most 30000 atoms in
   // total.
-  void initialize(int replicas, int replicas_per_gpu, const Slot_Initializer& initialize_slot);
+  void initialize(int replicas, int replicas_per_gpu, Slot_Initializer& initializer);
   void start_workers();
   void stop_workers();
   void advance_all(int steps);

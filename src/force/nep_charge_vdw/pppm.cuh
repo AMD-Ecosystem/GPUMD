@@ -14,13 +14,7 @@
 */
 
 #pragma once
-#include "model/box.cuh"
-#include "utilities/gpu_vector.cuh"
-#ifdef USE_HIP
-#include <hipfft/hipfft.h>
-#else
-#include <cufft.h>
-#endif
+#include "force/pppm.cuh"
 
 class PPPM_VDW
 {
@@ -38,8 +32,6 @@ public:
   // Dispersion self corrections are included; charge self corrections remain in the caller.
   void find_force(
     const int N,
-    const int N1,
-    const int N2,
     const Box& box,
     const GPU_Vector<float>& charge,
     const GPU_Vector<float>& C6,
@@ -49,49 +41,36 @@ public:
     GPU_Vector<double>& force_per_atom,
     GPU_Vector<double>& virial_per_atom,
     GPU_Vector<double>& potential_per_atom);
-  struct Para {
+  struct Para : PPPM::Para {
     bool has_charge;
-    int K0K1K2;             // total number of mesh points
-    int K0K1;               // K[0] * K[1]
-    int K[3];               // number of mesh points in the box vector directions
-    int K_half[3];          // K/2
-    float alpha;            // The Ewald parameter
-    float alpha_factor;     // 1 / (4 * alpha * alpha)
-    float two_pi_over_V;    // 4pi/(2V)
-    float b[3][3];          // b-vectors in reciprocal space
-    float two_pi_over_K[3]; // 2 * pi ./ K
   };
 
 private:
-  Para para = {};
-  double mesh_spacing = 1.0;
-  double kernel_box[9] = {};
-  bool kernels_initialized = false;
-  GPU_Vector<float> kx;
-  GPU_Vector<float> ky;
-  GPU_Vector<float> kz;
-  GPU_Vector<float> G_charge;
-  GPU_Vector<float> G_vdw;
-  GPU_Vector<float> G_vdw_virial;
-  GPU_Vector<gpufftComplex> mesh_charge;
-  GPU_Vector<gpufftComplex> mesh_vdw;
+  Para para_ = {};
+  double mesh_spacing_ = 1.0;
+  double kernel_box_[9] = {};
+  bool kernels_initialized_ = false;
+  GPU_Vector<float> kx_;
+  GPU_Vector<float> ky_;
+  GPU_Vector<float> kz_;
+  GPU_Vector<float> G_charge_;
+  GPU_Vector<float> G_vdw_;
+  GPU_Vector<float> G_vdw_virial_;
+  GPU_Vector<gpufftComplex> mesh_charge_;
+  GPU_Vector<gpufftComplex> mesh_vdw_;
   // The two channels share the FFT plans and the following work arrays.
-  GPU_Vector<gpufftComplex> mesh_G;
-  GPU_Vector<gpufftComplex> mesh_x;
-  GPU_Vector<gpufftComplex> mesh_y;
-  GPU_Vector<gpufftComplex> mesh_z;
-  gpufftHandle plan;
-  bool plan_initialized = false;
-  bool plan_virial_initialized = false;
+  GPU_Vector<gpufftComplex> mesh_G_;
+  GPU_Vector<gpufftComplex> mesh_x_;
+  GPU_Vector<gpufftComplex> mesh_y_;
+  GPU_Vector<gpufftComplex> mesh_z_;
+  gpufftHandle plan_;
+  bool plan_initialized_ = false;
+  bool plan_virial_initialized_ = false;
   void destroy_plans();
   void allocate_memory();
-  void find_para(const Box& box);
-  void print_mesh(const int N1, const int N2, const Box& box, const GPU_Vector<float>& charge);
   void find_force_channel(
     const bool is_vdw,
     const int N,
-    const int N1,
-    const int N2,
     const Box& box,
     const GPU_Vector<float>& source,
     const GPU_Vector<double>& position_per_atom,
@@ -100,7 +79,7 @@ private:
     GPU_Vector<double>& virial_per_atom,
     GPU_Vector<double>& potential_per_atom);
 
-  bool need_peratom_virial = false;
-  GPU_Vector<gpufftComplex> mesh_virial;
-  gpufftHandle plan_virial;
+  bool need_peratom_virial_ = false;
+  GPU_Vector<gpufftComplex> mesh_virial_;
+  gpufftHandle plan_virial_;
 };

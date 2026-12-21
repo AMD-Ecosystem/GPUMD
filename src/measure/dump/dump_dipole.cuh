@@ -23,53 +23,44 @@
 #include <memory>
 #include <string>
 #include <vector>
-class Box;
-class Atom;
-class Force;
-class Integrate;
 
 class Dump_Dipole : public Action
 {
 public:
   Dump_Dipole(const std::vector<std::string>& tokens);
   void parse(const std::vector<std::string>& tokens);
-  virtual void pre_run(
+  void pre_run(
     const int number_of_steps,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void end_of_step(
+  void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
-    Atom& atom,
-    Force& force);
-
-  virtual void post_run(
     Atom& atom,
     Box& box,
-    Integrate& integrate,
+    GPU_Vector<double>& thermo,
+    Force& force) override;
+
+  void post_run(
     const int number_of_steps,
     const double time_step,
-    const double temperature);
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
 
 private:
   bool dump_ = false;
   int dump_interval_ = 1;
   std::string file_potential_;
   FILE* file_;
-  GPU_Vector<double> gpu_dipole_;
   std::vector<double> cpu_dipole_;
   void write_dipole(const int step);
   std::unique_ptr<NEP_Response> nep_response_;

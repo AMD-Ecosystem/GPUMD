@@ -28,6 +28,7 @@ Major contributors:
 #include "utilities/common.cuh"
 #include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
+#include "utilities/nep_utilities.cuh"
 #include "utilities/read_file.cuh"
 #include <algorithm>
 #include <cfloat>
@@ -39,6 +40,7 @@ NEP_Parameters::NEP_Parameters()
   is_version_set = false;
   is_type_set = false;
   is_cutoff_set = false;
+  is_smooth_cutoff_set = false;
   is_n_max_set = false;
   is_basis_size_set = false;
   is_l_max_set = false;
@@ -52,6 +54,7 @@ NEP_Parameters::NEP_Parameters()
   is_use_typewise_cutoff_zbl_set = false;
 
   version = 4;            // NEP4 is the best
+  smooth_cutoff = 1;      // default C1 cosine cutoff
   basis_size_radial = 8;  // large enough in most cases
   basis_size_angular = 8; // large enough in most cases
   n_max_radial = 6;       // large enough in most cases
@@ -74,12 +77,10 @@ NEP_Parameters::NEP_Parameters()
   output_descriptor = false;
   nep_compile = true;
 
-  type_weight_cpu.resize(NUM_ELEMENTS);
   rc_radial.resize(NUM_ELEMENTS);
   rc_angular.resize(NUM_ELEMENTS);
   zbl_para.resize(550); // Maximum number of zbl parameters
   for (int n = 0; n < NUM_ELEMENTS; ++n) {
-    type_weight_cpu[n] = 1.0f; // uniform weight by default
     rc_radial[n] = 8.0f;
     rc_angular[n] = 4.0f;
   }
@@ -93,7 +94,7 @@ void NEP_Parameters::read(const ParameterInput& input)
 {
   for (const auto& tokens : input.keywords) {
     std::vector<const char*> param(tokens.size());
-    for (int n = 0; n < tokens.size(); ++n) {
+    for (size_t n = 0; n < tokens.size(); ++n) {
       param[n] = tokens[n].c_str();
     }
     if (!parse_keyword(param.data(), param.size())) {
@@ -105,6 +106,9 @@ void NEP_Parameters::read(const ParameterInput& input)
   }
   if (is_zbl_set) {
     read_zbl_in();
+    if (!prediction) {
+      validate_zbl_cutoffs();
+    }
   }
 }
 
@@ -130,14 +134,14 @@ bool NEP_Parameters::parse_keyword(const char** param, int num_param)
     parse_version(param, num_param);
   } else if (strcmp(param[0], "type") == 0) {
     parse_type(param, num_param);
-  } else if (strcmp(param[0], "type_weight") == 0) {
-    parse_type_weight(param, num_param);
   } else if (strcmp(param[0], "zbl") == 0) {
     parse_zbl(param, num_param);
   } else if (strcmp(param[0], "force_delta") == 0) {
     parse_force_delta(param, num_param);
   } else if (strcmp(param[0], "cutoff") == 0) {
     parse_cutoff(param, num_param);
+  } else if (strcmp(param[0], "smooth_cutoff") == 0) {
+    parse_smooth_cutoff(param, num_param);
   } else if (strcmp(param[0], "n_max") == 0) {
     parse_n_max(param, num_param);
   } else if (strcmp(param[0], "basis_size") == 0) {
@@ -179,11 +183,47 @@ void NEP_Parameters::read_zbl_in()
     flexible_zbl = false;
   } else {
     flexible_zbl = true;
-    for (int n = 0; n < (num_types * (num_types + 1) / 2) * 10; ++n) {
+    const size_t num_parameters = 10 * num_types * (num_types + 1) / 2;
+    if (num_parameters > zbl_para.size()) {
+      PRINT_INPUT_ERROR("Flexible ZBL supports at most 10 atom types.");
+    }
+    for (size_t n = 0; n < num_parameters; ++n) {
       int count = fscanf(fid_zbl, "%f", &zbl_para[n]);
-      PRINT_SCANF_ERROR(count, 1, "Reading error for zbl.in.");
+      PRINT_SCANF_ERROR(
+        count, 1, ("Failed to read parameter " + std::to_string(n + 1) + " in zbl.in.").c_str());
     }
     fclose(fid_zbl);
+  }
+}
+
+void NEP_Parameters::validate_zbl_cutoffs() const
+{
+  float radius[NUM_ELEMENTS];
+  if (!flexible_zbl && use_typewise_cutoff_zbl) {
+    CHECK(gpuMemcpyFromSymbol(radius, COVALENT_RADIUS, sizeof(radius)));
+  }
+  int index = 0;
+  for (int i = 0; i < num_types; ++i) {
+    for (int j = i; j < num_types; ++j, index += 10) {
+      float outer = zbl_rc_outer;
+      if (flexible_zbl) {
+        const float inner = zbl_para[index];
+        outer = zbl_para[index + 1];
+        if (!std::isfinite(inner) || !std::isfinite(outer) || inner < 0.0f || outer <= inner) {
+          PRINT_INPUT_ERROR(("The cutoffs for " + elements[i] + "-" + elements[j] +
+                             " in zbl.in must satisfy 0 <= inner < outer.")
+                              .c_str());
+        }
+      } else if (use_typewise_cutoff_zbl) {
+        const float sum = radius[atomic_numbers[i] - 1] + radius[atomic_numbers[j] - 1];
+        outer = std::min(outer, sum * typewise_cutoff_zbl_factor);
+      }
+      if (outer > (rc_angular[i] + rc_angular[j]) * 0.5f) {
+        PRINT_INPUT_ERROR(("The outer ZBL cutoff for " + elements[i] + "-" + elements[j] +
+                           " must not exceed the angular cutoff.")
+                            .c_str());
+      }
+    }
   }
 }
 
@@ -237,6 +277,21 @@ void NEP_Parameters::parse_version(const char** param, int num_param)
   }
 }
 
+void NEP_Parameters::parse_smooth_cutoff(const char** param, int num_param)
+{
+  is_smooth_cutoff_set = true;
+
+  if (num_param != 2) {
+    PRINT_INPUT_ERROR("smooth_cutoff should have 1 parameter.\n");
+  }
+  if (!is_valid_int(param[1], &smooth_cutoff)) {
+    PRINT_INPUT_ERROR("smooth_cutoff should be an integer.\n");
+  }
+  if (smooth_cutoff < 1 || smooth_cutoff > 4) {
+    PRINT_INPUT_ERROR("smooth_cutoff should be 1, 2, 3, or 4.\n");
+  }
+}
+
 void NEP_Parameters::parse_type(const char** param, int num_param)
 {
   is_type_set = true;
@@ -269,25 +324,6 @@ void NEP_Parameters::parse_type(const char** param, int num_param)
     if (!is_valid_element) {
       PRINT_INPUT_ERROR("Some element in nep.in is not in the periodic table.");
     }
-  }
-}
-
-void NEP_Parameters::parse_type_weight(const char** param, int num_param)
-{
-  if (!is_type_set) {
-    PRINT_INPUT_ERROR("Please set type before setting type weight.\n");
-  }
-
-  if (num_param != 1 + num_types) {
-    PRINT_INPUT_ERROR("type_weight should have num_types parameters.\n");
-  }
-
-  for (int n = 0; n < num_types; ++n) {
-    double weight_tmp = 0.0;
-    if (!is_valid_real(param[1 + n], &weight_tmp)) {
-      PRINT_INPUT_ERROR("type weight should be a number.\n");
-    }
-    type_weight_cpu[n] = weight_tmp;
   }
 }
 
@@ -715,6 +751,10 @@ void NEP_Parameters::report_inputs(const ParameterInput& input, const char* mode
       atomic_numbers[n],
       rc_radial[n],
       rc_angular[n]);
+  }
+
+  if (is_smooth_cutoff_set) {
+    printf("    (input)   smooth_cutoff = %d.\n", smooth_cutoff);
   }
 
   if (is_zbl_set) {

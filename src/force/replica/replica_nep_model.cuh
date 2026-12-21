@@ -50,6 +50,7 @@ public:
   struct ParaMB {
     bool use_typewise_cutoff_zbl = false;
     float typewise_cutoff_zbl_factor = 0.0f;
+    int smooth_cutoff = 1;
     float rc_radial_max = 0.0f;
     float rc_radial[NUM_ELEMENTS];  // radial cutoff
     float rc_angular[NUM_ELEMENTS]; // angular cutoff
@@ -106,7 +107,7 @@ public:
   NEP_Replica_Model(const char* file_potential, const bool verbose);
 
 protected:
-  // Large-box evaluation of atoms [N1, N2) of N atoms in two steps: the radial and
+  // Large-box evaluation of N active atoms in two steps: the radial and
   // angular neighbor lists from a global candidate list, then energy, force and virial.
   // Box_View is a Box, or a Batch_Box for replicas concatenated into one system.
   // Defined in replica_nep_kernels.cuh.
@@ -114,8 +115,6 @@ protected:
   void find_neighbor_lists_large_box(
     const Box_View& box,
     const int N,
-    const int N1,
-    const int N2,
     const int* type,
     const double* position,
     const int* NN_global,
@@ -127,8 +126,6 @@ protected:
   void compute_large_box_from_neighbor_lists(
     const Box_View& box,
     const int N,
-    const int N1,
-    const int N2,
     const int* type,
     const double* position,
     double* potential,
@@ -142,8 +139,6 @@ protected:
     const Box& box,
     const ExpandedBox& expanded_box,
     const int N,
-    const int N1,
-    const int N2,
     const int* type,
     const double* position,
     Small_Box_Data& small_box,
@@ -151,8 +146,6 @@ protected:
 
   void compute_small_box_from_neighbor_lists(
     const int N,
-    const int N1,
-    const int N2,
     const int* type,
     double* potential,
     double* force,
@@ -161,10 +154,10 @@ protected:
     Small_Box_Data& small_box,
     gpuStream_t stream);
 
-  ParaMB paramb;
-  ANN annmb;
-  ZBL zbl;
-  NEP_Replica_Data nep_data; // model parameters
+  ParaMB paramb_;
+  ANN annmb_;
+  ZBL zbl_;
+  NEP_Replica_Data nep_data_; // model parameters
 
   void update_potential(float* parameters, ANN& ann);
 };

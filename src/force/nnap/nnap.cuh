@@ -37,29 +37,31 @@ public:
     float typewise_cutoff_factor = 0.0f;
   };
 
-  using Potential::compute;
   NNAP(const char* setting_file, const char* nnap_file, int num_atoms);
   virtual ~NNAP(void);
 
-  virtual void compute(
+  void compute(
+    const int number_of_atoms,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
     GPU_Vector<double>& potential,
     GPU_Vector<double>& force,
-    GPU_Vector<double>& virial);
+    GPU_Vector<double>& virial,
+    const std::vector<Group>&,
+    const float) override;
 
 private:
-  ZBL zbl;
+  ZBL zbl_;
 
-  JNIEnv* mEnv = NULL;
-  jobject mCore = NULL;
-  Neighbor neighbor;
-  int nn_max = 200;
-  int num_types = 0;
+  JNIEnv* mEnv_ = NULL;
+  jobject mCore_ = NULL;
+  Neighbor neighbor_;
+  int nn_max_ = 200;
+  int num_types_ = 0;
 
-  GPU_Vector<float> nl_dx;
-  GPU_Vector<float> nl_dy;
-  GPU_Vector<float> nl_dz;
+  GPU_Vector<float> nl_dx_;
+  GPU_Vector<float> nl_dy_;
+  GPU_Vector<float> nl_dz_;
 };
 #endif

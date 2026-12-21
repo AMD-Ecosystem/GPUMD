@@ -31,8 +31,6 @@ public:
     const float alpha_input, const bool need_peratom_virial_input, const double mesh_spacing_input);
   void find_force(
     const int N,
-    const int N1,
-    const int N2,
     const Box& box,
     const GPU_Vector<float>& charge,
     const GPU_Vector<double>& position_per_atom,
@@ -51,29 +49,35 @@ public:
     float potential_factor; // K_C_SP / N
     float b[3][3];          // b-vectors in reciprocal space
     float two_pi_over_K[3]; // 2 * pi ./ K
+
+    bool update_mesh(const Box& box, double mesh_spacing);
+    void print_mesh(const Box& box, double mesh_spacing, const char* label) const;
+    void print_force_error(
+      int number_of_charges,
+      const Box& box,
+      const GPU_Vector<float>& charge,
+      const char* label) const;
   };
 
 private:
-  Para para = {};
-  double mesh_spacing = 1.0;
-  GPU_Vector<float> kx;
-  GPU_Vector<float> ky;
-  GPU_Vector<float> kz;
-  GPU_Vector<float> G;
-  GPU_Vector<gpufftComplex> mesh;
-  GPU_Vector<gpufftComplex> mesh_G;
-  GPU_Vector<gpufftComplex> mesh_x;
-  GPU_Vector<gpufftComplex> mesh_y;
-  GPU_Vector<gpufftComplex> mesh_z;
-  gpufftHandle plan;
-  bool plan_initialized = false;
-  bool plan_virial_initialized = false;
+  Para para_ = {};
+  double mesh_spacing_ = 1.0;
+  GPU_Vector<float> kx_;
+  GPU_Vector<float> ky_;
+  GPU_Vector<float> kz_;
+  GPU_Vector<float> G_;
+  GPU_Vector<gpufftComplex> mesh_;
+  GPU_Vector<gpufftComplex> mesh_G_;
+  GPU_Vector<gpufftComplex> mesh_x_;
+  GPU_Vector<gpufftComplex> mesh_y_;
+  GPU_Vector<gpufftComplex> mesh_z_;
+  gpufftHandle plan_;
+  bool plan_initialized_ = false;
+  bool plan_virial_initialized_ = false;
   void destroy_plans();
   void allocate_memory();
-  void find_para(const int N, const Box& box);
-  void print_mesh(const int N1, const int N2, const Box& box, const GPU_Vector<float>& charge);
 
-  bool need_peratom_virial = false;
-  GPU_Vector<gpufftComplex> mesh_virial;
-  gpufftHandle plan_virial;
+  bool need_peratom_virial_ = false;
+  GPU_Vector<gpufftComplex> mesh_virial_;
+  gpufftHandle plan_virial_;
 };

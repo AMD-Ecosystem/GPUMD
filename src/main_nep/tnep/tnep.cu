@@ -89,7 +89,7 @@ static __global__ void find_descriptors_radial(
       int t2 = g_type[n2];
       float rc = (paramb.rc_radial[t1] + paramb.rc_radial[t2]) * 0.5f;
       float rcinv = 1.0f / rc;
-      find_fc(rc, rcinv, d12, fc12);
+      find_fc(rc, rcinv, d12, fc12, paramb.smooth_cutoff);
 
       float fn12[MAX_NUM_N];
       find_fn(paramb.basis_size_radial, rcinv, d12, fc12, fn12);
@@ -142,7 +142,7 @@ static __global__ void find_descriptors_angular(
         int t2 = g_type[n2];
         float rc = (paramb.rc_angular[t1] + paramb.rc_angular[t2]) * 0.5f;
         float rcinv = 1.0f / rc;
-        find_fc(rc, rcinv, d12, fc12);
+        find_fc(rc, rcinv, d12, fc12, paramb.smooth_cutoff);
         float fn12[MAX_NUM_N];
         find_fn(paramb.basis_size_angular, rcinv, d12, fc12, fn12);
         float gn12 = 0.0f;
@@ -197,33 +197,34 @@ void TNEP::initialize(TNEP_Parameters& para, int N, int deviceCount)
 
 void TNEP::initialize_model(const TNEP_Parameters& para)
 {
-  paramb.num_types = para.num_types;
-  for (int t = 0; t < paramb.num_types; ++t) {
-    paramb.rc_radial[t] = para.rc_radial[t];
-    paramb.rc_angular[t] = para.rc_angular[t];
+  paramb_.num_types = para.num_types;
+  for (int t = 0; t < paramb_.num_types; ++t) {
+    paramb_.rc_radial[t] = para.rc_radial[t];
+    paramb_.rc_angular[t] = para.rc_angular[t];
   }
-  paramb.n_max_radial = para.n_max_radial;
-  paramb.n_max_angular = para.n_max_angular;
-  paramb.L_max = para.L_max;
-  paramb.has_q_222 = para.has_q_222;
-  paramb.has_q_1111 = para.has_q_1111;
-  paramb.has_q_112 = para.has_q_112;
-  paramb.has_q_123 = para.has_q_123;
-  paramb.has_q_233 = para.has_q_233;
-  paramb.has_q_134 = para.has_q_134;
-  paramb.num_L = para.dim_angular / (para.n_max_angular + 1);
-  paramb.dim_angular = para.dim_angular;
+  paramb_.n_max_radial = para.n_max_radial;
+  paramb_.n_max_angular = para.n_max_angular;
+  paramb_.L_max = para.L_max;
+  paramb_.smooth_cutoff = para.smooth_cutoff;
+  paramb_.has_q_222 = para.has_q_222;
+  paramb_.has_q_1111 = para.has_q_1111;
+  paramb_.has_q_112 = para.has_q_112;
+  paramb_.has_q_123 = para.has_q_123;
+  paramb_.has_q_233 = para.has_q_233;
+  paramb_.has_q_134 = para.has_q_134;
+  paramb_.num_L = para.dim_angular / (para.n_max_angular + 1);
+  paramb_.dim_angular = para.dim_angular;
 
-  paramb.basis_size_radial = para.basis_size_radial;
-  paramb.basis_size_angular = para.basis_size_angular;
-  paramb.num_c_radial =
+  paramb_.basis_size_radial = para.basis_size_radial;
+  paramb_.basis_size_angular = para.basis_size_angular;
+  paramb_.num_c_radial =
     para.num_types * para.num_types * (para.n_max_radial + 1) * (para.basis_size_radial + 1);
 }
 
 void TNEP::initialize_device(const TNEP_Parameters& para, int N, int device_id)
 {
-  ANN& ann = annmb[device_id];
-  TNEP_Data& data = nep_data[device_id];
+  ANN& ann = annmb_[device_id];
+  TNEP_Data& data = nep_data_[device_id];
   ann.dim = para.dim;
   ann.num_neurons1 = para.num_neurons1;
   ann.one_ann_no_bias = para.number_of_variables_ann_1;
@@ -231,7 +232,7 @@ void TNEP::initialize_device(const TNEP_Parameters& para, int N, int device_id)
   data.descriptors.resize(N * ann.dim);
   data.Fp.resize(N * ann.dim);
   data.sum_fxyz.resize(
-    N * (paramb.n_max_angular + 1) * ((paramb.L_max + 1) * (paramb.L_max + 1) - 1));
+    N * (paramb_.n_max_angular + 1) * ((paramb_.L_max + 1) * (paramb_.L_max + 1) - 1));
   data.parameters.resize(para.number_of_variables);
 }
 
@@ -252,8 +253,8 @@ TNEP::Compiled_Kernel::Compiled_Kernel(const NEP_Compile_Config& config) : libra
     return;
   }
   valid = common.load(library);
-  valid &= library.load_symbol("nep_train_launch_ann_nep", ann_nep_);
-  valid &= library.load_symbol("nep_train_launch_ann_tnep_pol", ann_tnep_pol_);
+  valid &= ann_nep_.load(library, "ann_nep_jit");
+  valid &= ann_tnep_pol_.load(library, "ann_tnep_pol_jit");
 }
 
 void TNEP::Compiled_Kernel::launch_ann(
@@ -265,7 +266,7 @@ void TNEP::Compiled_Kernel::launch_ann(
   double* pe,
   float* Fp)
 {
-  check_nep_launch(ann_nep_(N, type, descriptors, q_scaler, parameters, pe, Fp), "ann_nep_jit");
+  ann_nep_(N, type, descriptors, q_scaler, parameters, pe, Fp);
 }
 
 void TNEP::Compiled_Kernel::launch_ann_tnep_pol(
@@ -277,8 +278,7 @@ void TNEP::Compiled_Kernel::launch_ann_tnep_pol(
   float* virial,
   float* Fp)
 {
-  check_nep_launch(
-    ann_tnep_pol_(N, type, descriptors, q_scaler, parameters, virial, Fp), "ann_tnep_pol_jit");
+  ann_tnep_pol_(N, type, descriptors, q_scaler, parameters, virial, Fp);
 }
 
 void TNEP::Compiled_Kernel::launch_force_tnep_radial(
@@ -298,28 +298,26 @@ void TNEP::Compiled_Kernel::launch_force_tnep_radial(
   float* fz,
   float* virial)
 {
-  check_nep_launch(
-    common.force_radial_(
-      N,
-      NN_sum,
-      NN,
-      NL,
-      type,
-      x12,
-      y12,
-      z12,
-      parameters,
-      Fp,
-      nullptr,
-      nullptr,
-      nullptr,
-      nullptr,
-      is_dipole ? 1 : 0,
-      fx,
-      fy,
-      fz,
-      virial),
-    "force_tnep_radial_jit");
+  common.force_radial_(
+    N,
+    NN_sum,
+    NN,
+    NL,
+    type,
+    x12,
+    y12,
+    z12,
+    parameters,
+    Fp,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    is_dipole ? 1 : 0,
+    fx,
+    fy,
+    fz,
+    virial);
 }
 
 void TNEP::Compiled_Kernel::launch_force_tnep_angular(
@@ -340,29 +338,27 @@ void TNEP::Compiled_Kernel::launch_force_tnep_angular(
   float* fz,
   float* virial)
 {
-  check_nep_launch(
-    common.force_angular_(
-      N,
-      NN_sum,
-      NN,
-      NL,
-      type,
-      x12,
-      y12,
-      z12,
-      parameters,
-      Fp,
-      nullptr,
-      nullptr,
-      nullptr,
-      nullptr,
-      sum_fxyz,
-      is_dipole ? 1 : 0,
-      fx,
-      fy,
-      fz,
-      virial),
-    "force_tnep_angular_jit");
+  common.force_angular_(
+    N,
+    NN_sum,
+    NN,
+    NL,
+    type,
+    x12,
+    y12,
+    z12,
+    parameters,
+    Fp,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    sum_fxyz,
+    is_dipole ? 1 : 0,
+    fx,
+    fy,
+    fz,
+    virial);
 }
 
 void TNEP::initialize_compiled_kernel(const TNEP_Parameters& para)
@@ -379,7 +375,7 @@ void TNEP::initialize_compiled_kernel(const TNEP_Parameters& para)
 void TNEP::bind_parameters(const TNEP_Parameters& para, const float* parameters, ANN& ann)
 {
   const float* pointer = parameters;
-  for (int t = 0; t < paramb.num_types; ++t) {
+  for (int t = 0; t < paramb_.num_types; ++t) {
     ann.wb[t] = pointer;
     pointer += ann.one_ann_no_bias;
   }
@@ -387,7 +383,7 @@ void TNEP::bind_parameters(const TNEP_Parameters& para, const float* parameters,
   pointer += 1;
 
   if (para.model_type == 2) {
-    for (int t = 0; t < paramb.num_types; ++t) {
+    for (int t = 0; t < paramb_.num_types; ++t) {
       ann.wb_pol[t] = pointer;
       pointer += ann.one_ann_no_bias;
     }
@@ -536,7 +532,7 @@ static __global__ void find_force_radial(
       float fc12, fcp12;
       float rc = (paramb.rc_radial[t1] + paramb.rc_radial[t2]) * 0.5f;
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb.smooth_cutoff);
       float fn12[MAX_NUM_N];
       float fnp12[MAX_NUM_N];
       float f12[3] = {0.0f};
@@ -636,7 +632,7 @@ static __global__ void find_force_angular(
       int t2 = g_type[n2];
       float rc = (paramb.rc_angular[t1] + paramb.rc_angular[t2]) * 0.5f;
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb.smooth_cutoff);
       float f12[3] = {0.0f};
 
       float fn12[MAX_NUM_N];
@@ -730,7 +726,7 @@ void TNEP::compute_descriptors(
       dataset.NN_radial_sum.data(),
       dataset.NN_radial.data(),
       neighbor.NL_radial.data(),
-      paramb,
+      paramb_,
       ann,
       dataset.type.data(),
       neighbor.x12_radial.data(),
@@ -759,7 +755,7 @@ void TNEP::compute_descriptors(
       dataset.NN_angular_sum.data(),
       dataset.NN_angular.data(),
       neighbor.NL_angular.data(),
-      paramb,
+      paramb_,
       ann,
       dataset.type.data(),
       neighbor.x12_angular.data(),
@@ -852,7 +848,7 @@ void TNEP::compute_tensor(
       dataset.NN_radial_sum.data(),
       dataset.NN_radial.data(),
       neighbor.NL_radial.data(),
-      paramb,
+      paramb_,
       ann,
       dataset.type.data(),
       neighbor.x12_radial.data(),
@@ -891,7 +887,7 @@ void TNEP::compute_tensor(
       dataset.NN_angular_sum.data(),
       dataset.NN_angular.data(),
       neighbor.NL_angular.data(),
-      paramb,
+      paramb_,
       ann,
       dataset.type.data(),
       neighbor.x12_angular.data(),
@@ -916,23 +912,26 @@ void TNEP::find_force(
 {
   for (int device_id = 0; device_id < device_in_this_iter; ++device_id) {
     CHECK(gpuSetDevice(device_id));
-    nep_data[device_id].parameters.copy_from_host(
+    nep_data_[device_id].parameters.copy_from_host(
       parameters + device_id * para.number_of_variables);
-    bind_parameters(para, nep_data[device_id].parameters.data(), annmb[device_id]);
+    bind_parameters(para, nep_data_[device_id].parameters.data(), annmb_[device_id]);
   }
 
   for (int device_id = 0; device_id < device_in_this_iter; ++device_id) {
     CHECK(gpuSetDevice(device_id));
-    neighbor[device_id].prepare(para, dataset[device_id], device_id);
+    if (compiled_kernel_) {
+      compiled_kernel_->library.select_device(device_id);
+    }
+    neighbor_[device_id].prepare(para, dataset[device_id], device_id);
 
     compute_descriptors(
-      annmb[device_id], dataset[device_id], neighbor[device_id], nep_data[device_id]);
+      annmb_[device_id], dataset[device_id], neighbor_[device_id], nep_data_[device_id]);
 
     if (calculate_q_scaler) {
       update_nep_q_scaler(
         dataset[device_id].N,
-        annmb[device_id].dim,
-        nep_data[device_id].descriptors.data(),
+        annmb_[device_id].dim,
+        nep_data_[device_id].descriptors.data(),
         para.q_scaler_gpu[device_id].data(),
         para.q_scaler_max[device_id].data(),
         para.q_scaler_min[device_id].data());
@@ -941,18 +940,18 @@ void TNEP::find_force(
     zero_nep_outputs(dataset[device_id]);
 
     evaluate_ann(
-      annmb[device_id],
+      annmb_[device_id],
       para.model_type == 2,
       dataset[device_id],
-      nep_data[device_id],
+      nep_data_[device_id],
       para.q_scaler_gpu[device_id].data());
 
     compute_tensor(
-      annmb[device_id],
+      annmb_[device_id],
       para.model_type == 1,
       dataset[device_id],
-      neighbor[device_id],
-      nep_data[device_id]);
+      neighbor_[device_id],
+      nep_data_[device_id]);
   }
 }
 
@@ -965,25 +964,25 @@ void TNEP::configure(TNEP_Parameters& para)
 void TNEP::initialize_parameters(
   std::mt19937& rng, std::vector<float>& mu, std::vector<float>& sigma)
 {
-  TNEP_Parameters& para = *model_parameters;
+  TNEP_Parameters& para = *model_parameters_;
   initialize_nep_mu_and_sigma(para, rng, mu, sigma, 1);
 }
 
 void TNEP::parameter_groups(std::vector<int>& groups)
 {
-  TNEP_Parameters& para = *model_parameters;
+  TNEP_Parameters& para = *model_parameters_;
   find_nep_type_of_variable(para, groups, 1, para.model_type == 2 ? 2 : 1);
 }
 
 void TNEP::read_model(float* parameters)
 {
-  read_nep_model("nep.txt", *model_parameters, parameters);
+  read_nep_model("nep.txt", *model_parameters_, parameters);
 }
 
 void TNEP::write_restart(
   const char* filename, const std::vector<float>& mu, const std::vector<float>& sigma)
 {
-  write_nep_restart(filename, *model_parameters, mu, sigma);
+  write_nep_restart(filename, *model_parameters_, mu, sigma);
 }
 
 namespace
@@ -992,23 +991,23 @@ class TNEP_Reader : public NEP_Data_Reader
 {
 public:
   TNEP_Reader(TNEP_Parameters& para, NEP_Batch_Data<TNEP_Atomic_Dataset>& atomic_data)
-    : NEP_Data_Reader(para), model_parameters(para), atomic_data(atomic_data)
+    : NEP_Data_Reader(para), model_parameters_(para), atomic_data_(atomic_data)
   {
   }
   void prepare_dataset(Dataset& dataset) override
   {
-    atomic_data.create(dataset).construct(dataset, labels);
+    atomic_data_.create(dataset).construct(dataset, labels_);
   }
 
 private:
-  TNEP_Parameters& model_parameters;
-  NEP_Batch_Data<TNEP_Atomic_Dataset>& atomic_data;
-  std::vector<TNEP_Atomic_Labels> labels;
-  void begin_reading() override { labels.clear(); }
+  TNEP_Parameters& model_parameters_;
+  NEP_Batch_Data<TNEP_Atomic_Dataset>& atomic_data_;
+  std::vector<TNEP_Atomic_Labels> labels_;
+  void begin_reading() override { labels_.clear(); }
   void read_structure(const XYZ_Record& record, Structure& structure) override
   {
-    labels.emplace_back();
-    auto& label = labels.back();
+    labels_.emplace_back();
+    auto& label = labels_.back();
     read_geometry(record, structure);
     // Optional energy labels retain the existing ordering of mini-batches.
     read_energy(record, structure, false);
@@ -1016,9 +1015,9 @@ private:
     const auto& xyz_filename = record.filename;
     int line_number = record.comment_line_number;
     // use the virial variable to keep the dipole data
-    if (model_parameters.model_type == 1) {
+    if (model_parameters_.model_type == 1) {
       structure.has_virial = false;
-      for (int n = 0; n < tokens.size(); ++n) {
+      for (size_t n = 0; n < tokens.size(); ++n) {
         const std::string dipole_string = "dipole=";
         if (tokens[n].substr(0, dipole_string.length()) == dipole_string) {
           record.validate_array(n, 3);
@@ -1038,7 +1037,7 @@ private:
         }
       }
       if (!structure.has_virial) {
-        if (para.prediction == 0) {
+        if (para_.prediction == 0) {
           PRINT_INPUT_ERROR("'dipole' is missing in the second line of a frame.");
         } else {
           for (int m = 0; m < 6; ++m) {
@@ -1048,9 +1047,9 @@ private:
       }
     }
     // use the virial variable to keep the polarizability data
-    if (model_parameters.model_type == 2) {
+    if (model_parameters_.model_type == 2) {
       structure.has_virial = false;
-      for (int n = 0; n < tokens.size(); ++n) {
+      for (size_t n = 0; n < tokens.size(); ++n) {
         const std::string pol_string = "pol=";
         if (tokens[n].substr(0, pol_string.length()) == pol_string) {
           record.validate_array(n, 9);
@@ -1068,7 +1067,7 @@ private:
         }
       }
       if (!structure.has_virial) {
-        if (para.prediction == 0) {
+        if (para_.prediction == 0) {
           PRINT_INPUT_ERROR("'pol' is missing in the second line of a frame.");
         } else {
           for (int m = 0; m < 6; ++m) {
@@ -1077,14 +1076,14 @@ private:
         }
       }
     }
-    const bool is_dipole = model_parameters.model_type == 1;
+    const bool is_dipole = model_parameters_.model_type == 1;
     const int avirial_offset =
       is_dipole ? record.get_property_offset("adipole", 'R', 3, "atomic_dipole")
                 : record.get_property_offset("apol", 'R', 9, "atomic_polarizability");
     label.has_atomic_virial = avirial_offset >= 0;
     label.atomic_virial_diag_only = is_dipole;
-    if (avirial_offset < 0 && model_parameters.atomic_v == 1) {
-      if (model_parameters.model_type == 1) {
+    if (avirial_offset < 0 && model_parameters_.atomic_v == 1) {
+      if (model_parameters_.model_type == 1) {
         PRINT_INPUT_ERROR("'adipole' or 'atomic_dipole' is missing in properties.");
       } else {
         PRINT_INPUT_ERROR("'apol' or 'atomic_polarizability' is missing in properties.");
@@ -1131,9 +1130,9 @@ private:
 };
 } // namespace
 
-TNEP::TNEP(const ParameterInput& input) : model_parameters(new TNEP_Parameters)
+TNEP::TNEP(const ParameterInput& input) : model_parameters_(new TNEP_Parameters)
 {
-  auto& para = *model_parameters;
+  auto& para = *model_parameters_;
   para.model_type = input.model_type;
   para.read(input);
   para.lambda_e = para.lambda_f = 0.0f;
@@ -1146,31 +1145,31 @@ TNEP::TNEP(const ParameterInput& input) : model_parameters(new TNEP_Parameters)
 
 int TNEP::prepare_data()
 {
-  TNEP_Parameters& para = *model_parameters;
-  TNEP_Reader reader(para, atomic_data);
-  training.reset(new NEP_Training(para, reader));
-  initialize(para, training->N, training->device_count);
+  TNEP_Parameters& para = *model_parameters_;
+  TNEP_Reader reader(para, atomic_data_);
+  training_.reset(new NEP_Training(para, reader));
+  initialize(para, training_->N, training_->device_count);
   if (para.prediction == 0) {
-    fitness_tensor.resize(para.population_size * (para.num_types + 1));
-    training->open_loss_file(
+    fitness_tensor_.resize(para.population_size * (para.num_types + 1));
+    training_->open_loss_file(
       para,
       para.model_type == 1 ? " rmse_dipole_train rmse_dipole_test"
                            : " rmse_polarizability_train rmse_polarizability_test",
       false);
   }
-  return training->num_batches;
+  return training_->num_batches;
 }
 
 void TNEP::prepare_training()
 {
-  TNEP_Parameters& para = *model_parameters;
-  int devices = training->device_count;
+  TNEP_Parameters& para = *model_parameters_;
+  int devices = training_->device_count;
   std::vector<float> dummy_solution(para.number_of_variables * devices, 1.0f);
-  for (int batch = 0; batch < training->num_batches; ++batch) {
+  for (int batch = 0; batch < training_->num_batches; ++batch) {
     find_force(
       para,
       dummy_solution.data(),
-      training->train_set[batch],
+      training_->train_set[batch],
       (para.fine_tune || para.import_q_scaler) ? false : true,
       devices);
   }
@@ -1178,21 +1177,21 @@ void TNEP::prepare_training()
 
 void TNEP::evaluate(int batch, const float* population)
 {
-  TNEP_Parameters& para = *model_parameters;
-  int devices = training->device_count;
+  TNEP_Parameters& para = *model_parameters_;
+  int devices = training_->device_count;
   for (int first = 0; first < para.population_size; first += devices) {
     int count = std::min(devices, para.population_size - first);
     find_force(
       para,
       population + first * para.number_of_variables,
-      training->train_set[batch],
+      training_->train_set[batch],
       false,
       count);
     for (int device = 0; device < count; ++device) {
-      Dataset& data = training->train_set[batch][device];
+      Dataset& data = training_->train_set[batch][device];
       auto error = get_rmse(data, true, device);
       for (int t = 0; t <= para.num_types; ++t) {
-        fitness_tensor[first + device + t * para.population_size] = para.lambda_v * error[t];
+        fitness_tensor_[first + device + t * para.population_size] = para.lambda_v * error[t];
       }
     }
   }
@@ -1200,9 +1199,9 @@ void TNEP::evaluate(int batch, const float* population)
 
 void TNEP::accumulate_fitness(float* fitness_total)
 {
-  TNEP_Parameters& para = *model_parameters;
+  TNEP_Parameters& para = *model_parameters_;
   for (int i = 0; i < para.population_size * (para.num_types + 1); ++i) {
-    fitness_total[i] += fitness_tensor[i];
+    fitness_total[i] += fitness_tensor_[i];
   }
 }
 
@@ -1220,47 +1219,47 @@ void TNEP::print_training_header()
 
 void TNEP::report_error(const TrainingReport& report)
 {
-  TNEP_Parameters& para = *model_parameters;
-  find_force(para, report.parameters, training->train_set[report.batch], false, 1);
-  Dataset& train_data = training->train_set[report.batch][0];
+  TNEP_Parameters& para = *model_parameters_;
+  find_force(para, report.parameters, training_->train_set[report.batch], false, 1);
+  Dataset& train_data = training_->train_set[report.batch][0];
   float train = get_rmse(train_data, false, 0).back();
   float test = 0.0f;
-  if (training->has_test_set) {
-    find_force(para, report.parameters, training->test_set, false, 1);
-    test = get_rmse(training->test_set[0], false, 0).back();
+  if (training_->has_test_set) {
+    find_force(para, report.parameters, training_->test_set, false, 1);
+    test = get_rmse(training_->test_set[0], false, 0).back();
   }
-  training->write_model(para, report);
+  training_->write_model(para, report);
   write_tnep_error(stdout, report, train, test);
-  write_tnep_error(training->fid_loss_out, report, train, test);
-  if (training->has_test_set) {
-    Dataset& data = training->test_set[0];
+  write_tnep_error(training_->fid_loss_out, report, train, test);
+  if (training_->has_test_set) {
+    Dataset& data = training_->test_set[0];
     data.virial.copy_to_host(data.virial_cpu.data());
     std::vector<std::pair<Dataset*, int>> structures;
     for (int nc = 0; nc < data.Nc; ++nc) {
       structures.emplace_back(&data, nc);
     }
-    write_tnep_predictions("test", structures, atomic_data, para.model_type == 1, para.atomic_v);
+    write_tnep_predictions("test", structures, atomic_data_, para.model_type == 1, para.atomic_v);
   }
 }
 
 void TNEP::predict(float* parameters)
 {
-  TNEP_Parameters& para = *model_parameters;
-  for (int batch = 0; batch < training->num_batches; ++batch) {
-    find_force(para, parameters, training->train_set[batch], false, 1);
-    Dataset& data = training->train_set[batch][0];
+  TNEP_Parameters& para = *model_parameters_;
+  for (int batch = 0; batch < training_->num_batches; ++batch) {
+    find_force(para, parameters, training_->train_set[batch], false, 1);
+    Dataset& data = training_->train_set[batch][0];
     data.virial.copy_to_host(data.virial_cpu.data());
   }
   std::vector<std::pair<Dataset*, int>> structures;
-  training->get_prediction_order(structures);
-  write_tnep_predictions("train", structures, atomic_data, para.model_type == 1, para.atomic_v);
+  training_->get_prediction_order(structures);
+  write_tnep_predictions("train", structures, atomic_data_, para.model_type == 1, para.atomic_v);
 }
 
 std::vector<float> TNEP::get_rmse(Dataset& dataset, bool use_weight, int device_id)
 {
-  TNEP_Parameters& para = *model_parameters;
+  TNEP_Parameters& para = *model_parameters_;
   if (para.atomic_v) {
-    return atomic_data.get(dataset).get_rmse(para, dataset, use_weight, device_id);
+    return atomic_data_.get(dataset).get_rmse(para, dataset, use_weight, device_id);
   }
   return dataset.get_rmse_virial(para, use_weight, device_id, para.model_type == 1 ? 3 : 6);
 }

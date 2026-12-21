@@ -6,7 +6,7 @@ Embedded atom method
 ====================
 
 :program:`GPUMD` supports two different analytical forms of embedded atom method (:term:`EAM`) potentials.
-Using the form by Zhou *et al.* can simulate alloys with up to 10 atom types [Zhou2004]_, while using the form of Dai *et al.* the implementation only applies to systems with a single atom type [Dai2006]_.
+Using the form by Zhou *et al.* can simulate alloys with up to 18 atom types [Zhou2004]_, while using the form of Dai *et al.* the implementation only applies to systems with a single atom type [Dai2006]_.
 
 Potential form
 --------------
@@ -61,7 +61,7 @@ The embedding energy function is piecewise:
 .. math::
 
    F(\rho) = \begin{cases}
-   \sum_{i=0}^3 F_{ni} \left( \frac{\rho}{\rho_n}-1\right)^i
+   \sum_{i=0}^3 F_{ni} \left( \frac{\rho}{0.85\rho_e}-1\right)^i
    & \rho < 0.85\rho_e \\
    \sum_{i=0}^3 F_{i} \left( \frac{\rho}{\rho_e}-1\right)^i
    & 0.85\rho_e \leq \rho < 1.15\rho_e \\
@@ -140,7 +140,6 @@ Since the first three lines are comments, this modification does not affect usag
 Notes
 -----
 
-For ``eam/alloy``, the optional second argument to :ref:`potential <kw_potential>` sets the maximum number of neighbors per atom.
-The default is 400. A smaller value saves GPU memory but must accommodate every atom's neighbors::
+For ``eam/alloy``, specify only the potential filename::
 
-   potential alloy.eam 150
+   potential CuNi.eam.alloy

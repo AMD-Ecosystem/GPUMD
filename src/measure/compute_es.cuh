@@ -26,36 +26,16 @@ public:
 
   int sample_interval;
 
-  virtual void pre_run(
+  void end_of_step(
     const int number_of_steps,
-    const double time_step,
-    Integrate& integrate,
-    std::vector<Group>& group,
-    Atom& atom,
-    Box& box,
-    Force& force);
-
-  virtual void end_of_step(
-    const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
-    Atom& atom,
-    Force& force);
-
-  virtual void post_run(
     Atom& atom,
     Box& box,
-    Integrate& integrate,
-    const int number_of_steps,
-    const double time_step,
-    const double temperature);
+    GPU_Vector<double>& thermo,
+    Force& force) override;
 
   void parse(const std::vector<std::string>& tokens);
 
@@ -63,25 +43,23 @@ private:
   void initialize();
   void find_force(
     const int N,
-    const int N1,
-    const int N2,
     Box& box,
     const GPU_Vector<float>& charge,
     const GPU_Vector<double>& position_per_atom,
     GPU_Vector<double>& force_per_atom,
     GPU_Vector<double>& virial_per_atom,
     GPU_Vector<double>& potential_per_atom);
-  int num_kpoints_max = 1;
-  int num_kpoints = 1;
-  float rc = 10.0f;
-  float alpha = 0.5f;        // 1 / (2 Angstrom)
-  float alpha_factor = 1.0f; // 1 / (4 * alpha * alpha)
-  float two_alpha_over_sqrt_pi;
-  GPU_Vector<float> kx;
-  GPU_Vector<float> ky;
-  GPU_Vector<float> kz;
-  GPU_Vector<float> G;
-  GPU_Vector<float> S_real;
-  GPU_Vector<float> S_imag;
+  int num_kpoints_max_ = 1;
+  int num_kpoints_ = 1;
+  float rc_ = 10.0f;
+  float alpha_ = 0.5f;        // 1 / (2 Angstrom)
+  float alpha_factor_ = 1.0f; // 1 / (4 * alpha * alpha)
+  float two_alpha_over_sqrt_pi_;
+  GPU_Vector<float> kx_;
+  GPU_Vector<float> ky_;
+  GPU_Vector<float> kz_;
+  GPU_Vector<float> G_;
+  GPU_Vector<float> S_real_;
+  GPU_Vector<float> S_imag_;
   void find_k_and_G(const double* box);
 };

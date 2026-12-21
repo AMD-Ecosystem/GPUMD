@@ -14,9 +14,10 @@
 */
 
 #pragma once
+#include "force/nep/nep_neighbor.cuh"
 #include "force/potential.cuh"
+#include "ilp_neighbor.cuh"
 #include "utilities/common.cuh"
-#include "utilities/gpu_scan.cuh"
 #include "utilities/gpu_vector.cuh"
 #include "utilities/nep_utilities.cuh"
 #include <cstdint>
@@ -24,12 +25,11 @@
 #include <vector>
 
 // C, h-BN, TMD
-#define MAX_TYPE_ILP_NEP 7
-#define CUDA_MAX_NL_ILP_NEP_CBN 1024 // neighs in different layer
-#define CUDA_MAX_NL_ILP_NEP_TMD 2048 // neighs in different layer
-#define MAX_ILP_NEIGHBOR_CBN 3       // neighs to calc normal
-#define MAX_ILP_NEIGHBOR_TMD 6       // neighs to calc normal
-#define MAX_BIG_ILP_NEIGHBOR_CBN 128
+struct ILP_NEP_Status {
+  NEP_Neighbor_Error nep;
+  ILP_Neighbor_Status ilp;
+  int invalid_type;
+};
 
 // this nep data struct is just for ILP+NEP potential
 struct NEP_Data_ {
@@ -48,7 +48,6 @@ struct NEP_Data_ {
 };
 
 struct ILP_Para {
-  float rcutsq_ilp[MAX_TYPE_ILP_NEP][MAX_TYPE_ILP_NEP];
   float d[MAX_TYPE_ILP_NEP][MAX_TYPE_ILP_NEP];
   float d_Seff[MAX_TYPE_ILP_NEP][MAX_TYPE_ILP_NEP]; // d / S_R / r_eff
   float C_6[MAX_TYPE_ILP_NEP][MAX_TYPE_ILP_NEP];
@@ -61,23 +60,9 @@ struct ILP_Para {
   float rcut_global[MAX_TYPE_ILP_NEP][MAX_TYPE_ILP_NEP]; // scale
 };
 
-struct ILP_Data {
-  GPU_Vector<int> NN, NL;
-  GPU_Vector<int> reduce_NL;
-  GPU_Vector<int> ilp_NN, ilp_NL;
-  GPU_Vector<int> cell_count;
-  GPU_Vector<int> cell_count_sum;
-  GPU_Vector<int> cell_contents;
-  GPU_Vector<float> f12x;
-  GPU_Vector<float> f12y;
-  GPU_Vector<float> f12z;
-  GPU_Vector<float> f12x_ilp_neigh;
-  GPU_Vector<float> f12y_ilp_neigh;
-  GPU_Vector<float> f12z_ilp_neigh;
-};
-
 // define paramb memory location
-#define PTRQS 0                      // q_scaler pointer, followed by padding
+#define PTRQS 0                      // q_scaler pointer (words 0..1)
+#define SMOOTH_CUTOFF 2              // smooth_cutoff (reuses padding word 2)
 #define VERSION 3                    // nep version
 #define RCR 4                        // rc_radial
 #define RCA 5                        // rc_angular
@@ -119,13 +104,17 @@ struct ILP_Data {
 
 #define FLT_PTR(m) ((float*)*((uintptr_t*)(m)))
 
+static_assert(PTR_OFFSET <= 2, "PTRQS must not overlap SMOOTH_CUTOFF");
+static_assert(
+  (H_PAR_OFFSET * SIZEOF_INT) % alignof(uintptr_t) == 0,
+  "H_PAR_OFFSET must preserve pointer alignment");
+
 class ILP_NEP : public Potential
 {
 public:
   struct ParaMB {
     int version = 4; // NEP version
-    int model_type =
-      0; // 0=potential, 1=dipole, 2=polarizability, 3=temperature-dependent free energy
+    int smooth_cutoff = 1;
     float rc_radial = 0.0f;     // radial cutoff
     float rc_angular = 0.0f;    // angular cutoff
     float rcinv_radial = 0.0f;  // inverse of the radial cutoff
@@ -158,59 +147,58 @@ public:
     int num_para_ann = 0; // number of parameters for the ANN part
   };
 
-  using Potential::compute;
   ILP_NEP(FILE*, FILE*, int, int);
   virtual ~ILP_NEP(void);
-  virtual void compute(
-    Box& box,
-    const GPU_Vector<int>& type,
-    const GPU_Vector<double>& position,
-    GPU_Vector<double>& potential,
-    GPU_Vector<double>& force,
-    GPU_Vector<double>& virial);
-
-  virtual void compute_ilp(
+  void compute(
+    const int number_of_atoms,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
     GPU_Vector<double>& potential,
     GPU_Vector<double>& force,
     GPU_Vector<double>& virial,
-    const std::vector<Group>& group) override;
+    const std::vector<Group>& group,
+    const float) override;
 
 protected:
-  ILP_Para ilp_para;
-  ILP_Data ilp_data;
+  ILP_Para ilp_para_;
+  ILP_Data ilp_data_;
 
 private:
-  GPU_Exclusive_Scan cell_scan_;
-  int num_nep = 0;           // number of NEP file
-  int max_MN_angular = 0;    // max of parambs[i].MN_angular
-  int max_MN_radial = 0;     // max of parambs[i].MN_radial
-  int max_n_max_angular = 0; // max of parambs[i].n_max_angular
-  int max_dim = 0;           // max of annmbs[i].dim
-  std::vector<ParaMB> parambs;
-  std::vector<ANN> annmbs;
-  GPU_Vector<double> energy_reference;
-  char* h_parambs;               // pointer to the head of parambs in gpu
-  char* h_annmbs;                // pointer to the head of annmbs in gpu
-  std::vector<int> nep_map_cpu;  // map nep group to nep parameters (cpu)
-  GPU_Vector<int> nep_map;       // map nep group to nep parameters (gpu)
-  std::vector<int> type_map_cpu; // map ilp type to nep type (cpu)
-  GPU_Vector<int> type_map;      // map ilp type to nep type (gpu)
-  NEP_Data_ nep_data;
+  void update_neighbors(
+    Box& box,
+    const GPU_Vector<int>& type,
+    const GPU_Vector<double>& position,
+    const int* layer,
+    const int* sublayer,
+    const int* nep_group);
+  GPU_Vector<ILP_NEP_Status> neighbor_error_;
+  int num_nep_ = 0;           // number of NEP file
+  int max_MN_angular_ = 0;    // max of parambs_[i].MN_angular
+  int max_MN_radial_ = 0;     // max of parambs_[i].MN_radial
+  int max_n_max_angular_ = 0; // max of parambs_[i].n_max_angular
+  int max_dim_ = 0;           // max of annmbs_[i].dim
+  std::vector<ParaMB> parambs_;
+  std::vector<ANN> annmbs_;
+  GPU_Vector<double> energy_reference_;
+  char* h_parambs_;               // pointer to the head of parambs_ in gpu
+  char* h_annmbs_;                // pointer to the head of annmbs_ in gpu
+  std::vector<int> nep_map_cpu_;  // map nep group to nep parameters (cpu)
+  GPU_Vector<int> nep_map_;       // map nep group to nep parameters (gpu)
+  std::vector<int> type_map_cpu_; // map ilp type to nep type (cpu)
+  GPU_Vector<int> type_map_;      // map ilp type to nep type (gpu)
+  NEP_Data_ nep_data_;
 
   // two group methods for ilp and nep
-  int ilp_group_method = 0;
-  int ilp_sub_group_method = 0;
-  int nep_group_method = 0;
+  int ilp_group_method_ = 0;
+  int ilp_sub_group_method_ = 0;
+  int nep_group_method_ = 0;
 
   // true if element type is in the sublayer
-  bool sublayer_flag_cpu[MAX_TYPE_ILP_NEP] = {false};
-  GPU_Vector<bool> sublayer_flag_gpu;
+  GPU_Vector<bool> sublayer_flag_gpu_;
 
   // save max nep rcut to make sure pbc
-  float max_nep_rc = 0.0f;
+  float max_nep_rc_ = 0.0f;
 };
 
 static __constant__ float Tap_coeff[8];

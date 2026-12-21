@@ -35,51 +35,47 @@ public:
   int output_interval = 1;
   int grouping_method = 0;
 
-  virtual void pre_run(
+  void pre_run(
     const int number_of_steps,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void end_of_step(
+  void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
-    Atom& atom,
-    Force& force);
-
-  virtual void post_run(
     Atom& atom,
     Box& box,
-    Integrate& integrate,
+    GPU_Vector<double>& thermo,
+    Force& force) override;
+
+  void post_run(
     const int number_of_steps,
     const double time_step,
-    const double temperature);
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
 
   Compute(const std::vector<std::string>& tokens, const std::vector<Group>& group);
   void parse(const std::vector<std::string>& tokens, const std::vector<Group>& group);
 
 private:
-  FILE* fid;
+  FILE* fid_;
 
-  std::vector<double> cpu_group_sum;
-  std::vector<double> cpu_group_sum_ave;
-  GPU_Vector<double> gpu_group_sum;
-  GPU_Vector<double> gpu_per_atom_x;
-  GPU_Vector<double> gpu_per_atom_y;
-  GPU_Vector<double> gpu_per_atom_z;
+  std::vector<double> cpu_group_sum_;
+  std::vector<double> cpu_group_sum_ave_;
+  GPU_Vector<double> gpu_group_sum_;
+  GPU_Vector<double> gpu_per_atom_x_;
+  GPU_Vector<double> gpu_per_atom_y_;
+  GPU_Vector<double> gpu_per_atom_z_;
 
-  int number_of_scalars = 0;
+  int number_of_scalars_ = 0;
 
   void output_results(const double energy_transferred[], const std::vector<Group>& group);
 

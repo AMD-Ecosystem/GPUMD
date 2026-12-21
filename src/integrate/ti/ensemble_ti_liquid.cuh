@@ -15,6 +15,7 @@
 
 #pragma once
 #include "integrate/ensemble_lan.cuh"
+#include "utilities/gpu_scan.cuh"
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -47,29 +48,31 @@ public:
 
   double fe(double x, const double coef[4], const double sum_spline[106], int index);
   void get_UF_sum(const int number_of_atoms);
-  void add_UF_force(const Box& box, Atom& atom, Force& force);
+  void add_UF_force(Box box, Atom& atom);
   void init(const int number_of_steps, const Atom& atom);
-  bool find_lambda(const int step, const int number_of_atoms);
+  bool find_lambda(const int step);
   double switch_func(double t);
   double dswitch_func(double t);
 
 protected:
-  FILE* output_file = nullptr;
-  double lambda = 0, dlambda = 0;
-  int t_equil = -1, t_switch = -1;
-  double sigma_sqrd = 1;
-  double p = 1;
-  double beta;
-  double V;
+  FILE* output_file_ = nullptr;
+  double lambda_ = 0, dlambda_ = 0;
+  int t_equil_ = -1, t_switch_ = -1;
+  double sigma_sqrd_ = 1;
+  double p_ = 1;
+  double beta_;
+  double cutoff_sq_;
+  double V_;
   // The input pressure is only used when reporting the Gibbs free energy.
-  double target_pressure = 0;
-  double E_diff = 0, E_ref = 0;
-  bool auto_switch = true;
-  GPU_Vector<double> gpu_eUF;
-  GPU_Vector<double> gpu_fx_UF;
-  GPU_Vector<double> gpu_fy_UF;
-  GPU_Vector<double> gpu_fz_UF;
-  GPU_Vector<double> gpu_ti_values;
+  double target_pressure_ = 0;
+  double E_diff_ = 0, E_ref_ = 0;
+  bool auto_switch_ = true;
+  GPU_Vector<double> gpu_eUF_;
+  GPU_Exclusive_Scan cell_scan_;
+  GPU_Vector<int> cell_count_;
+  GPU_Vector<int> cell_count_sum_;
+  GPU_Vector<int> cell_contents_;
+  GPU_Vector<double> gpu_ti_values_;
 
 private:
   void close_output_file(const bool print_message);

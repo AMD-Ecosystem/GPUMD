@@ -40,7 +40,6 @@ Major contributors:
 #include "utilities/nep_utilities.cuh"
 #include "utilities/nep_vdw_parameters.cuh"
 #include <algorithm>
-#include <cstring>
 
 static __global__ void find_descriptors_radial(
   const int N,
@@ -71,7 +70,7 @@ static __global__ void find_descriptors_radial(
       int t2 = g_type[n2];
       float rc = (paramb.rc_radial[t1] + paramb.rc_radial[t2]) * 0.5f;
       float rcinv = 1.0f / rc;
-      find_fc(rc, rcinv, d12, fc12);
+      find_fc(rc, rcinv, d12, fc12, paramb.smooth_cutoff);
 
       float fn12[MAX_NUM_N];
       find_fn(paramb.basis_size_radial, rcinv, d12, fc12, fn12);
@@ -125,7 +124,7 @@ static __global__ void find_descriptors_angular(
         int t2 = g_type[n2];
         float rc = (paramb.rc_angular[t1] + paramb.rc_angular[t2]) * 0.5f;
         float rcinv = 1.0f / rc;
-        find_fc(rc, rcinv, d12, fc12);
+        find_fc(rc, rcinv, d12, fc12, paramb.smooth_cutoff);
         float fn12[MAX_NUM_N];
         find_fn(paramb.basis_size_angular, rcinv, d12, fc12, fn12);
         float gn12 = 0.0f;
@@ -174,54 +173,55 @@ void NEP_VDW::initialize(NEP_Energy_Parameters& para, int N, int Nc, int deviceC
 
 void NEP_VDW::initialize_model(const NEP_Energy_Parameters& para)
 {
-  paramb.num_types = para.num_types;
-  for (int t = 0; t < paramb.num_types; ++t) {
-    paramb.rc_radial[t] = para.rc_radial[t];
-    paramb.rc_angular[t] = para.rc_angular[t];
+  paramb_.num_types = para.num_types;
+  for (int t = 0; t < paramb_.num_types; ++t) {
+    paramb_.rc_radial[t] = para.rc_radial[t];
+    paramb_.rc_angular[t] = para.rc_angular[t];
     int z = para.atomic_numbers[t];
     if (z < 1 || z > max_elem_vdw) {
       PRINT_INPUT_ERROR("NEP-vdW currently supports elements from H to Pu.");
     }
-    paramb.c6_ref_sqrt[t] = c6_ref_sqrt[z - 1];
+    paramb_.c6_ref_sqrt[t] = c6_ref_sqrt[z - 1];
   }
-  vdw_para.alpha = float(PI) / para.rc_radial_max;
-  vdw_para.alpha_factor = 0.25f / (vdw_para.alpha * vdw_para.alpha);
-  paramb.n_max_radial = para.n_max_radial;
-  paramb.n_max_angular = para.n_max_angular;
-  paramb.L_max = para.L_max;
-  paramb.has_q_222 = para.has_q_222;
-  paramb.has_q_1111 = para.has_q_1111;
-  paramb.has_q_112 = para.has_q_112;
-  paramb.has_q_123 = para.has_q_123;
-  paramb.has_q_233 = para.has_q_233;
-  paramb.has_q_134 = para.has_q_134;
-  paramb.num_L = para.dim_angular / (para.n_max_angular + 1);
-  paramb.dim_angular = para.dim_angular;
+  vdw_para_.alpha = float(PI) / para.rc_radial_max;
+  vdw_para_.alpha_factor = 0.25f / (vdw_para_.alpha * vdw_para_.alpha);
+  paramb_.n_max_radial = para.n_max_radial;
+  paramb_.n_max_angular = para.n_max_angular;
+  paramb_.L_max = para.L_max;
+  paramb_.smooth_cutoff = para.smooth_cutoff;
+  paramb_.has_q_222 = para.has_q_222;
+  paramb_.has_q_1111 = para.has_q_1111;
+  paramb_.has_q_112 = para.has_q_112;
+  paramb_.has_q_123 = para.has_q_123;
+  paramb_.has_q_233 = para.has_q_233;
+  paramb_.has_q_134 = para.has_q_134;
+  paramb_.num_L = para.dim_angular / (para.n_max_angular + 1);
+  paramb_.dim_angular = para.dim_angular;
 
-  paramb.basis_size_radial = para.basis_size_radial;
-  paramb.basis_size_angular = para.basis_size_angular;
-  paramb.num_c_radial =
+  paramb_.basis_size_radial = para.basis_size_radial;
+  paramb_.basis_size_angular = para.basis_size_angular;
+  paramb_.num_c_radial =
     para.num_types * para.num_types * (para.n_max_radial + 1) * (para.basis_size_radial + 1);
 
-  initialize_nep_zbl(para, zbl);
+  initialize_nep_zbl(para, zbl_);
 }
 
 void NEP_VDW::initialize_device(const NEP_Energy_Parameters& para, int N, int Nc, int device_id)
 {
   CHECK(gpuSetDevice(device_id));
-  annmb[device_id].dim = para.dim;
-  annmb[device_id].num_neurons1 = para.num_neurons1;
-  annmb[device_id].one_ann_no_bias = para.number_of_variables_ann_1;
+  annmb_[device_id].dim = para.dim;
+  annmb_[device_id].num_neurons1 = para.num_neurons1;
+  annmb_[device_id].one_ann_no_bias = para.number_of_variables_ann_1;
 
-  nep_data[device_id].descriptors.resize(N * annmb[device_id].dim);
-  nep_data[device_id].Fp.resize(N * annmb[device_id].dim);
-  nep_data[device_id].C6.resize(N);
-  nep_data[device_id].C6_derivative.resize(N * annmb[device_id].dim);
-  nep_data[device_id].D_C6.resize(N);
-  nep_data[device_id].sum_fxyz.resize(
-    N * (paramb.n_max_angular + 1) * ((paramb.L_max + 1) * (paramb.L_max + 1) - 1));
-  nep_data[device_id].parameters.resize(para.number_of_variables);
-  nep_data[device_id].kpoint_offset.resize(Nc + 1);
+  nep_data_[device_id].descriptors.resize(N * annmb_[device_id].dim);
+  nep_data_[device_id].Fp.resize(N * annmb_[device_id].dim);
+  nep_data_[device_id].C6.resize(N);
+  nep_data_[device_id].C6_derivative.resize(N * annmb_[device_id].dim);
+  nep_data_[device_id].D_C6.resize(N);
+  nep_data_[device_id].sum_fxyz.resize(
+    N * (paramb_.n_max_angular + 1) * ((paramb_.L_max + 1) * (paramb_.L_max + 1) - 1));
+  nep_data_[device_id].parameters.resize(para.number_of_variables);
+  nep_data_[device_id].kpoint_offset.resize(Nc + 1);
 }
 
 namespace
@@ -245,7 +245,7 @@ NEP_VDW::Compiled_Kernel::Compiled_Kernel(const NEP_Compile_Config& config) : li
     return;
   }
   valid = common.load(library);
-  valid &= library.load_symbol("nep_train_launch_ann_vdw", ann_vdw_);
+  valid &= ann_vdw_.load(library, "ann_vdw_jit");
 }
 
 void NEP_VDW::Compiled_Kernel::launch_ann_vdw(
@@ -259,8 +259,7 @@ void NEP_VDW::Compiled_Kernel::launch_ann_vdw(
   float* C6,
   float* C6_derivative)
 {
-  check_nep_launch(
-    ann_vdw_(N, type, descriptors, q_scaler, parameters, pe, Fp, C6, C6_derivative), "ann_vdw_jit");
+  ann_vdw_(N, type, descriptors, q_scaler, parameters, pe, Fp, C6, C6_derivative);
 }
 
 void NEP_VDW::Compiled_Kernel::launch_force_vdw_radial(
@@ -281,28 +280,26 @@ void NEP_VDW::Compiled_Kernel::launch_force_vdw_radial(
   float* fz,
   float* virial)
 {
-  check_nep_launch(
-    common.force_radial_(
-      N,
-      NN_sum,
-      NN,
-      NL,
-      type,
-      x12,
-      y12,
-      z12,
-      parameters,
-      Fp,
-      nullptr,
-      nullptr,
-      C6_derivative,
-      D_C6,
-      0,
-      fx,
-      fy,
-      fz,
-      virial),
-    "force_vdw_radial_jit");
+  common.force_radial_(
+    N,
+    NN_sum,
+    NN,
+    NL,
+    type,
+    x12,
+    y12,
+    z12,
+    parameters,
+    Fp,
+    nullptr,
+    nullptr,
+    C6_derivative,
+    D_C6,
+    0,
+    fx,
+    fy,
+    fz,
+    virial);
 }
 
 void NEP_VDW::Compiled_Kernel::launch_force_vdw_angular(
@@ -324,36 +321,34 @@ void NEP_VDW::Compiled_Kernel::launch_force_vdw_angular(
   float* fz,
   float* virial)
 {
-  check_nep_launch(
-    common.force_angular_(
-      N,
-      NN_sum,
-      NN,
-      NL,
-      type,
-      x12,
-      y12,
-      z12,
-      parameters,
-      Fp,
-      nullptr,
-      nullptr,
-      C6_derivative,
-      D_C6,
-      sum_fxyz,
-      0,
-      fx,
-      fy,
-      fz,
-      virial),
-    "force_vdw_angular_jit");
+  common.force_angular_(
+    N,
+    NN_sum,
+    NN,
+    NL,
+    type,
+    x12,
+    y12,
+    z12,
+    parameters,
+    Fp,
+    nullptr,
+    nullptr,
+    C6_derivative,
+    D_C6,
+    sum_fxyz,
+    0,
+    fx,
+    fy,
+    fz,
+    virial);
 }
 
 void NEP_VDW::initialize_compiled_kernel(const NEP_Energy_Parameters& para)
 {
   if (para.nep_compile && para.prediction == 0) {
     CHECK(gpuSetDevice(0));
-    compiled_kernel_.reset(new Compiled_Kernel(make_compile_config(para, paramb.c6_ref_sqrt)));
+    compiled_kernel_.reset(new Compiled_Kernel(make_compile_config(para, paramb_.c6_ref_sqrt)));
     if (!compiled_kernel_->is_valid()) {
       compiled_kernel_.reset();
     }
@@ -363,7 +358,7 @@ void NEP_VDW::initialize_compiled_kernel(const NEP_Energy_Parameters& para)
 void NEP_VDW::bind_parameters(const float* parameters, ANN& ann)
 {
   const float* pointer = parameters;
-  for (int t = 0; t < paramb.num_types; ++t) {
+  for (int t = 0; t < paramb_.num_types; ++t) {
     ann.wb[t] = pointer;
     pointer += ann.one_ann_no_bias;
   }
@@ -463,7 +458,7 @@ static __global__ void find_force_radial(
       float fc12, fcp12;
       float rc = (paramb.rc_radial[t1] + paramb.rc_radial[t2]) * 0.5f;
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb.smooth_cutoff);
       float fn12[MAX_NUM_N];
       float fnp12[MAX_NUM_N];
       float f12[3] = {0.0f};
@@ -561,7 +556,7 @@ static __global__ void find_force_angular(
       int t2 = g_type[n2];
       float rc = (paramb.rc_angular[t1] + paramb.rc_angular[t2]) * 0.5f;
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb.smooth_cutoff);
       float f12[3] = {0.0f};
 
       float fn12[MAX_NUM_N];
@@ -732,7 +727,7 @@ static __global__ void find_k_and_G(
 
 void NEP_VDW::prepare_kpoints(Dataset& dataset, int device_id)
 {
-  NEP_VDW_Data& data = nep_data[device_id];
+  NEP_VDW_Data& data = nep_data_[device_id];
 
   // Training datasets and their boxes are immutable after construction.
   if (data.kpoint_dataset == &dataset) {
@@ -742,8 +737,8 @@ void NEP_VDW::prepare_kpoints(Dataset& dataset, int device_id)
   const int grid_size = (dataset.Nc - 1) / 64 + 1;
   find_k_and_G<<<grid_size, 64>>>(
     dataset.Nc,
-    vdw_para.alpha,
-    vdw_para.alpha_factor,
+    vdw_para_.alpha,
+    vdw_para_.alpha_factor,
     dataset.box_original.data(),
     dataset.pbc.data(),
     nullptr,
@@ -770,8 +765,8 @@ void NEP_VDW::prepare_kpoints(Dataset& dataset, int device_id)
 
   find_k_and_G<<<grid_size, 64>>>(
     dataset.Nc,
-    vdw_para.alpha,
-    vdw_para.alpha_factor,
+    vdw_para_.alpha,
+    vdw_para_.alpha_factor,
     dataset.box_original.data(),
     dataset.pbc.data(),
     data.kpoint_offset.data(),
@@ -809,7 +804,7 @@ void NEP_VDW::compute_descriptors(
       data.NN_radial_sum.data(),
       data.NN_radial.data(),
       neighbors.NL_radial.data(),
-      paramb,
+      paramb_,
       ann,
       data.type.data(),
       neighbors.x12_radial.data(),
@@ -838,7 +833,7 @@ void NEP_VDW::compute_descriptors(
       data.NN_angular_sum.data(),
       data.NN_angular.data(),
       neighbors.NL_angular.data(),
-      paramb,
+      paramb_,
       ann,
       data.type.data(),
       neighbors.x12_angular.data(),
@@ -870,7 +865,7 @@ void NEP_VDW::evaluate_ann(
   } else {
     apply_ann_vdw<<<grid_size, block_size>>>(
       data.N,
-      paramb,
+      paramb_,
       ann,
       data.type.data(),
       storage.descriptors.data(),
@@ -913,7 +908,7 @@ void NEP_VDW::compute_forces(
       data.NN_radial_sum.data(),
       data.NN_radial.data(),
       neighbors.NL_radial.data(),
-      paramb,
+      paramb_,
       ann,
       data.type.data(),
       neighbors.x12_radial.data(),
@@ -954,7 +949,7 @@ void NEP_VDW::compute_forces(
       data.NN_angular_sum.data(),
       data.NN_angular.data(),
       neighbors.NL_angular.data(),
-      paramb,
+      paramb_,
       ann,
       data.type.data(),
       neighbors.x12_angular.data(),
@@ -981,18 +976,21 @@ void NEP_VDW::find_force(
 {
   for (int device_id = 0; device_id < device_in_this_iter; ++device_id) {
     CHECK(gpuSetDevice(device_id));
-    auto& storage = nep_data[device_id];
-    auto& ann = annmb[device_id];
+    auto& storage = nep_data_[device_id];
+    auto& ann = annmb_[device_id];
     storage.parameters.copy_from_host(parameters + device_id * para.number_of_variables);
     bind_parameters(storage.parameters.data(), ann);
   }
 
   for (int device_id = 0; device_id < device_in_this_iter; ++device_id) {
     CHECK(gpuSetDevice(device_id));
+    if (compiled_kernel_) {
+      compiled_kernel_->library.select_device(device_id);
+    }
     auto& data = dataset[device_id];
-    auto& neighbors = neighbor[device_id];
-    auto& storage = nep_data[device_id];
-    const auto& ann = annmb[device_id];
+    auto& neighbors = neighbor_[device_id];
+    auto& storage = nep_data_[device_id];
+    const auto& ann = annmb_[device_id];
     neighbors.prepare(para, data, device_id);
 
     compute_descriptors(ann, data, neighbors, storage);
@@ -1031,7 +1029,7 @@ void NEP_VDW::find_force(
 
     add_nep_vdw_long_range(
       data,
-      vdw_para.alpha,
+      vdw_para_.alpha,
       storage.C6.data(),
       storage.kpoint_offset.data(),
       storage.kx.data(),
@@ -1045,8 +1043,8 @@ void NEP_VDW::find_force(
 
     compute_forces(ann, data, neighbors, storage);
 
-    if (zbl.enabled) {
-      add_nep_zbl(zbl, data, neighbors);
+    if (zbl_.enabled) {
+      add_nep_zbl(zbl_, data, neighbors);
     }
   }
 }
@@ -1060,31 +1058,31 @@ void NEP_VDW::configure(NEP_Energy_Parameters& para)
 void NEP_VDW::initialize_parameters(
   std::mt19937& rng, std::vector<float>& mu, std::vector<float>& sigma)
 {
-  NEP_Energy_Parameters& para = *model_parameters;
+  NEP_Energy_Parameters& para = *model_parameters_;
   initialize_nep_mu_and_sigma(para, rng, mu, sigma, 1);
   if (para.fine_tune) {
-    for (int batch = 0; batch < training->num_batches; ++batch) {
-      find_force(para, mu.data(), training->train_set[batch], false, 1);
+    for (int batch = 0; batch < training_->num_batches; ++batch) {
+      find_force(para, mu.data(), training_->train_set[batch], false, 1);
     }
-    training->align_energy_reference(para, energy_difference);
+    training_->align_energy_reference(para, energy_difference_);
   }
 }
 
 void NEP_VDW::parameter_groups(std::vector<int>& groups)
 {
-  NEP_Energy_Parameters& para = *model_parameters;
+  NEP_Energy_Parameters& para = *model_parameters_;
   find_nep_type_of_variable(para, groups, 1, 1);
 }
 
 void NEP_VDW::read_model(float* parameters)
 {
-  read_nep_model("nep.txt", *model_parameters, parameters);
+  read_nep_model("nep.txt", *model_parameters_, parameters);
 }
 
 void NEP_VDW::write_restart(
   const char* filename, const std::vector<float>& mu, const std::vector<float>& sigma)
 {
-  write_nep_restart(filename, *model_parameters, mu, sigma);
+  write_nep_restart(filename, *model_parameters_, mu, sigma);
 }
 
 namespace
@@ -1111,9 +1109,9 @@ private:
 };
 } // namespace
 
-NEP_VDW::NEP_VDW(const ParameterInput& input) : model_parameters(new NEP_Energy_Parameters)
+NEP_VDW::NEP_VDW(const ParameterInput& input) : model_parameters_(new NEP_Energy_Parameters)
 {
-  auto& para = *model_parameters;
+  auto& para = *model_parameters_;
   para.read(input);
   configure(para);
   para.finish_reading(input, "add environment-dependent vdW to ordinary NEP.");
@@ -1121,31 +1119,31 @@ NEP_VDW::NEP_VDW(const ParameterInput& input) : model_parameters(new NEP_Energy_
 
 int NEP_VDW::prepare_data()
 {
-  NEP_Energy_Parameters& para = *model_parameters;
-  NEP_VDW_Reader reader(para, energy_difference);
-  training.reset(new NEP_Training(para, reader));
-  initialize(para, training->N, training->Nc, training->device_count);
+  NEP_Energy_Parameters& para = *model_parameters_;
+  NEP_VDW_Reader reader(para, energy_difference_);
+  training_.reset(new NEP_Training(para, reader));
+  initialize(para, training_->N, training_->Nc, training_->device_count);
   if (para.prediction == 0) {
-    energy_loss.initialize(para);
-    training->open_loss_file(
+    energy_loss_.initialize(para);
+    training_->open_loss_file(
       para,
       " rmse_energy_train rmse_force_train rmse_virial_train"
       " rmse_energy_test rmse_force_test rmse_virial_test",
       para.has_ediff_combinations);
   }
-  return training->num_batches;
+  return training_->num_batches;
 }
 
 void NEP_VDW::prepare_training()
 {
-  NEP_Energy_Parameters& para = *model_parameters;
-  int devices = training->device_count;
+  NEP_Energy_Parameters& para = *model_parameters_;
+  int devices = training_->device_count;
   std::vector<float> dummy_solution(para.number_of_variables * devices, 1.0f);
-  for (int batch = 0; batch < training->num_batches; ++batch) {
+  for (int batch = 0; batch < training_->num_batches; ++batch) {
     find_force(
       para,
       dummy_solution.data(),
-      training->train_set[batch],
+      training_->train_set[batch],
       (para.fine_tune || para.import_q_scaler) ? false : true,
       devices);
   }
@@ -1153,54 +1151,54 @@ void NEP_VDW::prepare_training()
 
 void NEP_VDW::evaluate(int batch, const float* population)
 {
-  NEP_Energy_Parameters& para = *model_parameters;
-  int devices = training->device_count;
+  NEP_Energy_Parameters& para = *model_parameters_;
+  int devices = training_->device_count;
   for (int first = 0; first < para.population_size; first += devices) {
     int count = std::min(devices, para.population_size - first);
     find_force(
       para,
       population + first * para.number_of_variables,
-      training->train_set[batch],
+      training_->train_set[batch],
       false,
       count);
     for (int device = 0; device < count; ++device) {
-      Dataset& data = training->train_set[batch][device];
-      energy_loss.evaluate(para, data, energy_difference, batch, first + device, device);
+      Dataset& data = training_->train_set[batch][device];
+      energy_loss_.evaluate(para, data, energy_difference_, batch, first + device, device);
     }
   }
 }
 
 void NEP_VDW::accumulate_fitness(float* fitness_total)
 {
-  NEP_Energy_Parameters& para = *model_parameters;
-  energy_loss.accumulate_fitness(para, fitness_total);
-  energy_loss.accumulate_energy_difference(para, fitness_total);
+  NEP_Energy_Parameters& para = *model_parameters_;
+  energy_loss_.accumulate_fitness(para, fitness_total);
+  energy_loss_.accumulate_energy_difference(para, fitness_total);
 }
 
 void NEP_VDW::print_training_header()
 {
-  print_nep_energy_header(model_parameters->has_ediff_combinations);
+  print_nep_energy_header(model_parameters_->has_ediff_combinations);
 }
 
 void NEP_VDW::report_error(const TrainingReport& report)
 {
-  NEP_Energy_Parameters& para = *model_parameters;
-  find_force(para, report.parameters, training->train_set[report.batch], false, 1);
-  Dataset& train_data = training->train_set[report.batch][0];
+  NEP_Energy_Parameters& para = *model_parameters_;
+  find_force(para, report.parameters, training_->train_set[report.batch], false, 1);
+  Dataset& train_data = training_->train_set[report.batch][0];
   NEP_Energy_Error train =
-    energy_loss.get_error(para, train_data, energy_difference, true, report.batch);
+    energy_loss_.get_error(para, train_data, energy_difference_, true, report.batch);
   // Correct the last bias parameter in the energy network before evaluating the test set.
   report.parameters[para.number_of_variables_ann - 1] += train.energy_shift;
   NEP_Energy_Error test;
-  if (training->has_test_set) {
-    find_force(para, report.parameters, training->test_set, false, 1);
-    test = energy_loss.get_error(para, training->test_set[0], energy_difference, false, 0);
+  if (training_->has_test_set) {
+    find_force(para, report.parameters, training_->test_set, false, 1);
+    test = energy_loss_.get_error(para, training_->test_set[0], energy_difference_, false, 0);
   }
-  training->write_model(para, report);
+  training_->write_model(para, report);
   write_nep_energy_error(stdout, report, train, test, para.has_ediff_combinations);
-  write_nep_energy_error(training->fid_loss_out, report, train, test, para.has_ediff_combinations);
-  if (training->has_test_set) {
-    Dataset& data = training->test_set[0];
+  write_nep_energy_error(training_->fid_loss_out, report, train, test, para.has_ediff_combinations);
+  if (training_->has_test_set) {
+    Dataset& data = training_->test_set[0];
     copy_nep_energy_predictions(data, para.energy_reference);
     std::vector<std::pair<Dataset*, int>> structures;
     for (int nc = 0; nc < data.Nc; ++nc) {
@@ -1212,13 +1210,13 @@ void NEP_VDW::report_error(const TrainingReport& report)
 
 void NEP_VDW::predict(float* parameters)
 {
-  NEP_Energy_Parameters& para = *model_parameters;
-  for (int batch = 0; batch < training->num_batches; ++batch) {
-    find_force(para, parameters, training->train_set[batch], false, 1);
-    Dataset& data = training->train_set[batch][0];
+  NEP_Energy_Parameters& para = *model_parameters_;
+  for (int batch = 0; batch < training_->num_batches; ++batch) {
+    find_force(para, parameters, training_->train_set[batch], false, 1);
+    Dataset& data = training_->train_set[batch][0];
     copy_nep_energy_predictions(data, para.energy_reference);
   }
   std::vector<std::pair<Dataset*, int>> structures;
-  training->get_prediction_order(structures);
+  training_->get_prediction_order(structures);
   write_nep_energy_predictions("train", structures);
 }

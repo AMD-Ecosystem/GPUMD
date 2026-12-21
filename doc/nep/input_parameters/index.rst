@@ -17,6 +17,7 @@ See :ref:`nep.in <nep_in>` for the input format and an example training setup.
    model
    version
    cutoff
+   smooth_cutoff
    n_max
    basis_size
    l_max
@@ -38,7 +39,6 @@ See :ref:`nep.in <nep_in>` for the input format and an example training setup.
    lambda_d
    lambda_1
    lambda_2
-   type_weight
    force_delta
    atomic_v
 
@@ -81,7 +81,8 @@ See :ref:`nep.in <nep_in>` for the input format and an example training setup.
    spin_wall
    spin_cutoff
    spin_l_max
-   spin_compress
+   spin_basis_size
+   spin_n_max
    spin_order
    spin_soc
    lambda_m

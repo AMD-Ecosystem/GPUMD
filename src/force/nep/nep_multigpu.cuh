@@ -14,8 +14,10 @@
 */
 
 #pragma once
+#include "force/nep/nep_neighbor.cuh"
 #include "force/potential.cuh"
 #include "utilities/common.cuh"
+#include "utilities/gpu_pinned_vector.cuh"
 #include "utilities/gpu_scan.cuh"
 #include "utilities/gpu_vector.cuh"
 
@@ -37,6 +39,7 @@ struct NEP_MULTIGPU_Data {
   GPU_Vector<int> cell_count_sum;
   GPU_Vector<int> cell_contents;
 
+  GPU_Vector<NEP_Neighbor_Error> neighbor_error;
   GPU_Vector<int> type;
   GPU_Vector<float> position;
   GPU_Vector<double> force;
@@ -80,8 +83,8 @@ public:
     float typewise_cutoff_zbl_factor = 0.0f;
     int num_gpus = 1;
     int model_type = 0; // 0=potential, 3=temperature-dependent free energy
+    int smooth_cutoff = 1;
     float rc_radial_max = 0.0f;
-    float rc_radial_max_inv = 0.0f;
     float rc_radial[NUM_ELEMENTS];  // radial cutoff
     float rc_angular[NUM_ELEMENTS]; // angular cutoff
     int MN_radial = 200;
@@ -135,34 +138,32 @@ public:
     const int partition_direction,
     const RunInput& run_input);
   virtual ~NEP_MULTIGPU(void);
-  virtual void compute(
+  void compute(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
     GPU_Vector<double>& potential,
     GPU_Vector<double>& force,
-    GPU_Vector<double>& virial);
+    GPU_Vector<double>& virial,
+    const std::vector<Group>&,
+    const float temperature) override;
 
-  virtual void compute(
-    const float temperature,
-    Box& box,
-    const GPU_Vector<int>& type,
-    const GPU_Vector<double>& position,
-    GPU_Vector<double>& potential,
-    GPU_Vector<double>& force,
-    GPU_Vector<double>& virial);
+  bool is_temperature_dependent() const override { return paramb_.model_type == 3; }
 
 private:
-  ParaMB paramb;
-  ANN annmb[16];
-  ZBL zbl;
-  NEP_MULTIGPU_Data nep_data[16];
-  NEP_TEMP_Data nep_temp_data;
+  ParaMB paramb_;
+  ANN annmb_[16];
+  ZBL zbl_;
+  NEP_MULTIGPU_Data nep_data_[16];
+  NEP_TEMP_Data nep_temp_data_;
+  GPU_Pinned_Vector<NEP_Neighbor_Error> neighbor_errors_;
 
-  int partition_direction = -1;
+  int partition_direction_ = -1;
 
   template <bool use_temperature>
   void compute_impl(
+    const int N,
     const float temperature,
     Box& box,
     const GPU_Vector<int>& type,

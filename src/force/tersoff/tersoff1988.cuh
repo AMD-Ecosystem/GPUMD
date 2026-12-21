@@ -26,28 +26,27 @@ struct Tersoff1988_Data {
   GPU_Vector<double> f12y;
   GPU_Vector<double> f12z;
   GPU_Vector<int> NN, NL; // neighbor list for angular-dependent potentials
-  GPU_Vector<int> cell_count;
-  GPU_Vector<int> cell_count_sum;
-  GPU_Vector<int> cell_contents;
 };
 
 class Tersoff1988 : public Potential
 {
 public:
-  using Potential::compute;
   Tersoff1988(FILE*, int sum_of_types, const int num_atoms);
   virtual ~Tersoff1988(void);
-  virtual void compute(
+  void compute(
+    const int number_of_atoms,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
     GPU_Vector<double>& potential,
     GPU_Vector<double>& force,
-    GPU_Vector<double>& virial);
+    GPU_Vector<double>& virial,
+    const std::vector<Group>&,
+    const float) override;
 
 protected:
-  int num_types;
-  GPU_Vector<double> ters;
-  Tersoff1988_Data tersoff_data;
-  NeighborManager neighbor_manager;
+  int num_types_;
+  GPU_Vector<double> ters_;
+  Tersoff1988_Data tersoff_data_;
+  NeighborManager neighbor_manager_;
 };

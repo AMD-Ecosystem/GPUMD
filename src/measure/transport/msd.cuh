@@ -31,36 +31,32 @@ public:
   int group_id_ = -1;
   bool msd_over_all_groups_ = false;
 
-  virtual void pre_run(
+  void pre_run(
     const int number_of_steps,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void end_of_step(
+  void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
-    Atom& atom,
-    Force& force);
-
-  virtual void post_run(
     Atom& atom,
     Box& box,
-    Integrate& integrate,
+    GPU_Vector<double>& thermo,
+    Force& force) override;
+
+  void post_run(
     const int number_of_steps,
     const double time_step,
-    const double temperature);
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
 
   virtual void write(const char* filename);
 
@@ -71,14 +67,12 @@ private:
   int num_atoms_;
   int num_groups_;
   std::vector<int> num_atoms_per_group_;
-  std::vector<int> group_per_atom_cpu_;
   int num_time_origins_;
   int save_output_every_ = -1;
   double dt_in_natural_units_;
   double dt_in_ps_;
   GPU_Vector<double> x_, y_, z_;
   GPU_Vector<double> msdx_, msdy_, msdz_;
-  GPU_Vector<double> msdx_out_, msdy_out_, msdz_out_; // holds output for writing
-  GPU_Vector<int> group_per_atom_gpu_;
+  std::vector<double> msdx_out_, msdy_out_, msdz_out_; // holds output for writing
   double cpu_h_[9];
 };

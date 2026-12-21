@@ -66,6 +66,10 @@ static void change_box(const NEP_Parameters& para, const XYZ_Record& record, Str
   if (structure.pbc) {
     const float area[3] = {get_area(b, c), get_area(c, a), get_area(a, b)};
     for (int d = 0; d < 3; ++d) {
+      if (!(structure.pbc & (1 << d))) {
+        structure.num_cell[d] = 1;
+        continue;
+      }
       const double count = ceil(2.0f * para.rc_radial_max / (structure.volume / area[d]));
       if (!std::isfinite(count) || count < 1.0 || count > INT_MAX / num_cells) {
         print_lattice_input_error(
@@ -132,7 +136,7 @@ void NEP_Data_Reader::read_geometry(const XYZ_Record& record, Structure& structu
   }
 
   bool has_lattice_in_exyz = false;
-  for (int n = 0; n < tokens.size(); ++n) {
+  for (size_t n = 0; n < tokens.size(); ++n) {
     const std::string lattice_string = "lattice=";
     if (tokens[n].substr(0, lattice_string.length()) == lattice_string) {
       record.validate_array(n, 9);
@@ -146,7 +150,7 @@ void NEP_Data_Reader::read_geometry(const XYZ_Record& record, Structure& structu
           xyz_filename.c_str(),
           line_number);
       }
-      change_box(para, record, structure);
+      change_box(para_, record, structure);
     }
   }
   if (!has_lattice_in_exyz) {
@@ -179,8 +183,8 @@ void NEP_Data_Reader::read_geometry(const XYZ_Record& record, Structure& structu
     structure.z[na] =
       get_double_from_token(tokens[2 + pos_offset], xyz_filename.c_str(), line_number);
     bool is_allowed_element = false;
-    for (int n = 0; n < para.elements.size(); ++n) {
-      if (atom_symbol == para.elements[n]) {
+    for (int n = 0; n < static_cast<int>(para_.elements.size()); ++n) {
+      if (atom_symbol == para_.elements[n]) {
         structure.type[na] = n;
         is_allowed_element = true;
       }
@@ -231,7 +235,7 @@ void NEP_Data_Reader::read_structure(const XYZ_Record& record, Structure& struct
   const auto& xyz_filename = record.filename;
   int line_number = record.comment_line_number;
   structure.has_virial = false;
-  for (int n = 0; n < tokens.size(); ++n) {
+  for (size_t n = 0; n < tokens.size(); ++n) {
     const std::string virial_string = "virial=";
     if (tokens[n].substr(0, virial_string.length()) == virial_string) {
       record.validate_array(n, 9);
@@ -251,7 +255,7 @@ void NEP_Data_Reader::read_structure(const XYZ_Record& record, Structure& struct
   // if stresses are available, read them and convert them to per atom virials
   bool has_stress = false;
   std::vector<float> virials_from_stress(6);
-  for (int n = 0; n < tokens.size(); ++n) {
+  for (size_t n = 0; n < tokens.size(); ++n) {
     const std::string stress_string = "stress=";
     if (tokens[n].substr(0, stress_string.length()) == stress_string) {
       record.validate_array(n, 9);
@@ -274,12 +278,12 @@ void NEP_Data_Reader::read_structure(const XYZ_Record& record, Structure& struct
     const float tol = 1e-3;
     for (int m = 0; m < 6; ++m) {
       if (std::abs(structure.virial[m] - virials_from_stress[m]) > tol) {
-        if (para.prediction == 0) {
+        if (para_.prediction == 0) {
           PRINT_INPUT_ERROR("Virials and stresses for structure are inconsistent!");
         }
       }
     }
-    if (para.prediction == 0) {
+    if (para_.prediction == 0) {
       std::cout
         << "Structure has both defined virials and stresses. Will use virial information.\n";
     }
@@ -310,14 +314,31 @@ void NEP_Data_Reader::read_structure(const XYZ_Record& record, Structure& struct
     structure.fz[na] =
       get_double_from_token(tokens[2 + force_offset], xyz_filename.c_str(), line_number);
   }
+
+  // Optional per-atom weights of the squared force errors in the training loss. A frame without
+  // this property keeps the default weight of one for all its atoms.
+  int force_weight_offset = record.get_property_offset("force_weight", 'R', 1);
+  if (force_weight_offset >= 0) {
+    structure.force_weight.resize(structure.num_atom);
+    for (int na = 0; na < structure.num_atom; ++na) {
+      line_number = record.comment_line_number + na + 1;
+      structure.force_weight[na] = get_double_from_token(
+        record.atoms[na][force_weight_offset], xyz_filename.c_str(), line_number);
+      if (!(structure.force_weight[na] >= 0.0f) || !std::isfinite(structure.force_weight[na])) {
+        const std::string message = xyz_filename + " line " + std::to_string(line_number) +
+                                    ": force_weight should be >= 0 and finite.";
+        PRINT_INPUT_ERROR(message.c_str());
+      }
+    }
+  }
 }
 
-void read_nep_boundaries(const XYZ_Record& record, Structure& structure)
+void read_nep_boundaries(const XYZ_Record& record, Structure& structure, bool allow_slab)
 {
   const auto& tokens = record.tokens;
   // Read boundaries for long-range models. Keep PPP as the default for
   // existing training data.
-  for (int n = 0; n < tokens.size(); ++n) {
+  for (size_t n = 0; n < tokens.size(); ++n) {
     const std::string pbc_string = "pbc=";
     if (tokens[n].substr(0, pbc_string.length()) == pbc_string) {
       record.validate_array(n, 3);
@@ -328,23 +349,56 @@ void read_nep_boundaries(const XYZ_Record& record, Structure& structure)
         PRINT_INPUT_ERROR("Each pbc value should be T or F.");
       }
       const char pbc[3] = {tokens[n].back(), tokens[n + 1].front(), tokens[n + 2].front()};
-      if (pbc[0] != pbc[1] || pbc[1] != pbc[2]) {
+      const int pbc_mask =
+        (pbc[0] == 't' ? 1 : 0) | (pbc[1] == 't' ? 2 : 0) | (pbc[2] == 't' ? 4 : 0);
+      if (pbc_mask != 0 && pbc_mask != 7 && !(allow_slab && pbc_mask == 3)) {
+        if (allow_slab) {
+          PRINT_INPUT_ERROR(
+            "Charge NEP models support only pbc=\"T T T\", \"T T F\" or \"F F F\".");
+        }
         PRINT_INPUT_ERROR("Long-range models support only pbc=\"T T T\" or pbc=\"F F F\".");
       }
-      structure.pbc = (pbc[0] == 't');
+      structure.pbc = pbc_mask;
     }
   }
 }
 
 void print_nep_boundaries(const std::vector<Structure>& structures)
 {
-  int Nc = structures.size();
+  int num_ppp = 0;
+  int num_ppf = 0;
   int num_fff = 0;
   for (const auto& structure : structures) {
-    num_fff += 1 - structure.pbc;
+    num_ppp += (structure.pbc == 7);
+    num_ppf += (structure.pbc == 3);
+    num_fff += (structure.pbc == 0);
   }
-  printf("Number of PPP configurations = %d.\n", Nc - num_fff);
+  printf("Number of PPP configurations = %d.\n", num_ppp);
   printf("Number of FFF configurations = %d.\n", num_fff);
+  if (num_ppf > 0) {
+    printf("Number of PPF configurations = %d.\n", num_ppf);
+  }
+}
+
+static void print_force_weights(const std::vector<Structure>& structures, const bool is_used)
+{
+  int num_configurations = 0;
+  int num_atoms = 0;
+  for (const auto& structure : structures) {
+    num_configurations += !structure.force_weight.empty();
+    for (const float force_weight : structure.force_weight) {
+      num_atoms += force_weight != 1.0f;
+    }
+  }
+  if (num_configurations == 0) {
+    return;
+  }
+  printf("Number of configurations having force_weight = %d.\n", num_configurations);
+  if (is_used) {
+    printf("Number of atoms with force_weight different from 1 = %d.\n", num_atoms);
+  } else {
+    printf("force_weight is used only in the training loss and is ignored here.\n");
+  }
 }
 
 bool NEP_Data_Reader::read_structures(bool is_train, std::vector<Structure>& structures)
@@ -374,6 +428,8 @@ bool NEP_Data_Reader::read_structures(bool is_train, std::vector<Structure>& str
       PRINT_INPUT_ERROR("train.xyz must contain at least one configuration.");
     }
     printf("Number of configurations = %d.\n", (int)structures.size());
+    const bool use_force_weights = is_train && para_.prediction == 0;
+    print_force_weights(structures, use_force_weights);
     print_summary(structures);
     input.close();
   }

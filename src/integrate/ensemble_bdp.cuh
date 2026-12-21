@@ -52,28 +52,17 @@ protected:
   // For derived classes that set the thermostat parameters themselves.
   Ensemble_BDP() = default;
 
-  std::mt19937 rng;
+  std::mt19937 rng_;
   void initialize_rng();
 
   void integrate_nvt_bdp_2(
     const double time_step,
     const double volume,
     const std::vector<Group>& group,
-    const GPU_Vector<double>& mass,
-    const GPU_Vector<double>& potential_per_atom,
-    const GPU_Vector<double>& force_per_atom,
-    const GPU_Vector<double>& virial_per_atom,
-    GPU_Vector<double>& position_per_atom,
-    GPU_Vector<double>& velocity_per_atom,
+    Atom& atom,
     GPU_Vector<double>& thermo);
 
-  void integrate_heat_bdp_2(
-    const double time_step,
-    const std::vector<Group>& group,
-    const GPU_Vector<double>& mass,
-    const GPU_Vector<double>& force_per_atom,
-    GPU_Vector<double>& position_per_atom,
-    GPU_Vector<double>& velocity_per_atom);
+  void integrate_heat_bdp_2(const double time_step, const std::vector<Group>& group, Atom& atom);
 
 private:
   void parse(const std::vector<std::string>& tokens, const std::vector<Group>& group);

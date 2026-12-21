@@ -31,8 +31,6 @@ public:
   void initialize(const float alpha_input, const double mesh_spacing_input);
   void find_force(
     const int N,
-    const int N1,
-    const int N2,
     const Box& box,
     const GPU_Vector<float>& charge,
     const GPU_Vector<double>& position_per_atom,
@@ -60,21 +58,21 @@ public:
 private:
   gpuStream_t stream_ = nullptr;
   bool verbose_ = true;
-  Para para = {};
-  double mesh_spacing = 1.0;
-  GPU_Vector<float> kx;
-  GPU_Vector<float> ky;
-  GPU_Vector<float> kz;
-  GPU_Vector<float> G;
-  GPU_Vector<gpufftComplex> mesh;
-  GPU_Vector<gpufftComplex> mesh_G;
-  GPU_Vector<gpufftComplex> mesh_x;
-  GPU_Vector<gpufftComplex> mesh_y;
-  GPU_Vector<gpufftComplex> mesh_z;
-  gpufftHandle plan;
-  bool plan_initialized = false;
+  Para para_ = {};
+  double mesh_spacing_ = 1.0;
+  GPU_Vector<float> kx_;
+  GPU_Vector<float> ky_;
+  GPU_Vector<float> kz_;
+  GPU_Vector<float> G_;
+  GPU_Vector<gpufftComplex> mesh_;
+  GPU_Vector<gpufftComplex> mesh_G_;
+  GPU_Vector<gpufftComplex> mesh_x_;
+  GPU_Vector<gpufftComplex> mesh_y_;
+  GPU_Vector<gpufftComplex> mesh_z_;
+  gpufftHandle plan_;
+  bool plan_initialized_ = false;
   void destroy_plans();
   void allocate_memory();
   void find_para(const int N, const Box& box);
-  void print_mesh(const int N1, const int N2, const Box& box, const GPU_Vector<float>& charge);
+  void print_mesh(const int number_of_charges, const Box& box, const GPU_Vector<float>& charge);
 };

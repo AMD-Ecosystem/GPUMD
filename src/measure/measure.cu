@@ -20,7 +20,6 @@ Major contributors:
   Zheyong Fan: Initial implementation.
 ------------------------------------------------------------------------------*/
 
-#include "active.cuh"
 #include "add_efield.cuh"
 #include "add_force.cuh"
 #include "add_indenter.cuh"
@@ -31,6 +30,7 @@ Major contributors:
 #include "compute_cmass.cuh"
 #include "compute_dpdt.cuh"
 #include "compute_es.cuh"
+#include "compute_react_count.cuh"
 #include "deform.cuh"
 #include "dos.cuh"
 #include "electron_stop.cuh"
@@ -43,7 +43,6 @@ Major contributors:
 #include "measure/dump/dump_cg.cuh"
 #include "measure/dump/dump_dipole.cuh"
 #include "measure/dump/dump_netcdf.cuh"
-#include "measure/dump/dump_observer.cuh"
 #include "measure/dump/dump_polarizability.cuh"
 #include "measure/dump/dump_restart.cuh"
 #include "measure/dump/dump_shock_nemd.cuh"
@@ -51,8 +50,12 @@ Major contributors:
 #include "measure/dump/dump_xyz.cuh"
 #include "measure/enhanced_sampling/enhanced_sampling.cuh"
 #include "measure/extrapolation/extrapolation.cuh"
+#include "measure/observer/active.cuh"
+#include "measure/observer/dump_observer.cuh"
 #include "measure/structure/adf.cuh"
 #include "measure/structure/angular_rdf.cuh"
+#include "measure/structure/cluster.cuh"
+#include "measure/structure/cna.cuh"
 #include "measure/structure/orientorder.cuh"
 #include "measure/structure/rdf.cuh"
 #include "measure/structure/sro.cuh"
@@ -78,16 +81,24 @@ Major contributors:
 #include <utility>
 #include <vector>
 
+Potential_Evaluator& Measure::get_potential_evaluator()
+{
+  if (!potential_evaluator_) {
+    potential_evaluator_ = std::make_unique<Potential_Evaluator>();
+  }
+  return *potential_evaluator_;
+}
+
 bool Measure::parse_action(
   const std::vector<std::string>& tokens,
-  const int number_of_types,
   Integrate& integrate,
   std::vector<Group>& group,
   Atom& atom,
   Box& box,
-  Force& force,
-  const std::string& first_potential_filename)
+  const std::string& first_potential_filename,
+  const RunInput& run_input)
 {
+  const int number_of_types = static_cast<int>(atom.type_symbols.size());
   if (tokens[0] == "dump_thermo") {
     std::unique_ptr<Action> action;
     action.reset(new Dump_Thermo(tokens));
@@ -144,7 +155,7 @@ bool Measure::parse_action(
     actions_.emplace_back(std::move(action));
   } else if (tokens[0] == "dump_observer") {
     std::unique_ptr<Action> action;
-    action.reset(new Dump_Observer(tokens));
+    action.reset(new Dump_Observer(tokens, atom, run_input, get_potential_evaluator()));
     actions_.emplace_back(std::move(action));
   } else if (tokens[0] == "dump_shock_nemd") {
     std::unique_ptr<Action> action;
@@ -160,7 +171,7 @@ bool Measure::parse_action(
     actions_.emplace_back(std::move(action));
   } else if (tokens[0] == "active") {
     std::unique_ptr<Action> action;
-    action.reset(new Active(tokens));
+    action.reset(new Active(tokens, atom, run_input, get_potential_evaluator()));
     actions_.emplace_back(std::move(action));
   } else if (tokens[0] == "compute_extrapolation") {
     std::unique_ptr<Action> action;
@@ -186,11 +197,15 @@ bool Measure::parse_action(
     actions_.emplace_back(std::move(action));
   } else if (tokens[0] == "compute_rdf") {
     std::unique_ptr<Action> action;
-    action.reset(new RDF(tokens, box, atom.cpu_type_size));
+    action.reset(new RDF(tokens, atom.cpu_type_size));
     actions_.emplace_back(std::move(action));
   } else if (tokens[0] == "compute_sro") {
     std::unique_ptr<Action> action;
     action.reset(new SRO(tokens, atom));
+    actions_.emplace_back(std::move(action));
+  } else if (tokens[0] == "compute_cna") {
+    std::unique_ptr<Action> action;
+    action.reset(new CNA(tokens, group));
     actions_.emplace_back(std::move(action));
   } else if (tokens[0] == "compute_xrd") {
     actions_.emplace_back(new XRD(tokens, group));
@@ -202,6 +217,8 @@ bool Measure::parse_action(
     std::unique_ptr<Action> action;
     action.reset(new OrientOrder(tokens));
     actions_.emplace_back(std::move(action));
+  } else if (tokens[0] == "compute_cluster") {
+    actions_.emplace_back(std::make_unique<Cluster>(tokens, group, atom));
   } else if (tokens[0] == "compute_angular_rdf") {
     std::unique_ptr<Action> action;
     action.reset(new AngularRDF(tokens, box, number_of_types));
@@ -258,6 +275,10 @@ bool Measure::parse_action(
     std::unique_ptr<Action> action;
     action.reset(new ComputeChunk(tokens, box));
     actions_.emplace_back(std::move(action));
+  } else if (tokens[0] == "compute_react_count") {
+    std::unique_ptr<Action> action;
+    action.reset(new ComputeReactCount(tokens));
+    actions_.emplace_back(std::move(action));
   } else if (tokens[0] == "compute") {
     std::unique_ptr<Action> action;
     action.reset(new Compute(tokens, group));
@@ -309,22 +330,23 @@ bool Measure::parse_action(
   return true;
 }
 
-void Measure::pre_run(
-  const int number_of_steps,
-  const double time_step,
-  Integrate& integrate,
-  std::vector<Group>& group,
-  Atom& atom,
-  Box& box,
-  Force& force)
+void Measure::check_compatibility(
+  const bool adaptive_time_step,
+  const Integrate& integrate,
+  const std::vector<Group>& group,
+  const Force& force) const
 {
   std::vector<std::string> action_names;
   int number_of_hnemd_methods = 0;
   int number_of_modal_methods = 0;
+  bool has_hnemd_force = false;
   bool has_deform = false;
   bool has_enhanced_sampling = false;
   bool has_indenter = false;
-  for (auto& action : actions_) {
+  bool has_mc = false;
+  bool has_variable_composition = false;
+  bool has_rdf = false;
+  for (const auto& action : actions_) {
     if (action->action_name == "") {
       printf("Dear developer:\n");
       printf("    Please set the action name you developed.\n");
@@ -349,6 +371,9 @@ void Measure::pre_run(
       action->action_name == "compute_hnema") {
       ++number_of_hnemd_methods;
     }
+    if (action->action_name == "compute_hnemd" || action->action_name == "compute_hnema") {
+      has_hnemd_force = true;
+    }
     if (action->action_name == "compute_gkma" || action->action_name == "compute_hnema") {
       ++number_of_modal_methods;
     }
@@ -361,7 +386,90 @@ void Measure::pre_run(
     if (action->action_name == "add_indenter") {
       has_indenter = true;
     }
+    if (action->action_name == "mc") {
+      has_mc = true;
+      const auto& mc = static_cast<const MC&>(*action);
+      has_variable_composition = mc.changes_composition();
+      if (!has_variable_composition && integrate.get_fixed_group() >= 0) {
+        const auto& fixed = group[integrate.get_fixed_grouping_method()];
+        bool has_fixed = false;
+        bool has_mobile = false;
+        for (size_t n = 0; n < fixed.cpu_label.size(); ++n) {
+          if (
+            mc.get_grouping_method() >= 0 &&
+            group[mc.get_grouping_method()].cpu_label[n] != mc.get_group_id()) {
+            continue;
+          }
+          if (fixed.cpu_label[n] == integrate.get_fixed_group()) {
+            has_fixed = true;
+          } else {
+            has_mobile = true;
+          }
+          if (has_fixed && has_mobile) {
+            PRINT_INPUT_ERROR("mc canonical cannot exchange fixed and mobile atoms within a run.");
+          }
+        }
+      }
+    }
+    if (action->action_name == "active" || action->action_name == "dump_observer") {
+      if (integrate.get_type() == EnsembleType::TI_NEP) {
+        PRINT_INPUT_ERROR(
+          ("ensemble ti_nep is incompatible with " + action->action_name + ".").c_str());
+      }
+      if (force.get_number_of_potentials() != 1) {
+        PRINT_INPUT_ERROR(
+          (action->action_name + " requires exactly one potential command.").c_str());
+      }
+    }
+    if (action->action_name == "compute_rdf" || action->action_name == "compute_angular_rdf") {
+      has_rdf = true;
+    }
     action_names.emplace_back(action->action_name);
+  }
+  if (integrate.get_type() == EnsembleType::TI_NEP && force.get_number_of_potentials() != 1) {
+    PRINT_INPUT_ERROR("ensemble ti_nep requires exactly one potential command.");
+  }
+  if (has_variable_composition && has_rdf) {
+    PRINT_INPUT_ERROR("compute_rdf and compute_angular_rdf require fixed species populations "
+                      "within a run and are incompatible with mc sgc and mc vcsgc.");
+  }
+  if (has_mc) {
+#ifndef GPUMD_WPE_ENABLED
+    if (!force.is_short_range_nep()) {
+      PRINT_INPUT_ERROR("mc requires a short-range energy NEP without dftd3.");
+    }
+#endif
+    const auto type = integrate.get_type();
+    if (has_variable_composition && type == EnsembleType::MSST) {
+      PRINT_INPUT_ERROR("SGC and VCSGC are incompatible with MSST.");
+    }
+    if (is_pimd(type)) {
+      PRINT_INPUT_ERROR("mc is incompatible with PIMD, RPMD, and TRPMD within a run.");
+    }
+    if (
+      type == EnsembleType::TI || type == EnsembleType::TI_SPRING || type == EnsembleType::TI_RS ||
+      type == EnsembleType::TI_AS || type == EnsembleType::TI_LIQUID ||
+      type == EnsembleType::TI_NEP) {
+      PRINT_INPUT_ERROR(
+        "mc is incompatible with thermodynamic integration ensembles within a run.");
+    }
+    if (force.get_number_of_potentials() != 1) {
+      PRINT_INPUT_ERROR("mc requires exactly one potential command.");
+    }
+    for (const auto& action : actions_) {
+      const auto& action_name = action->action_name;
+      if (
+        action_name == "dump_dipole" || action_name == "dump_polarizability" ||
+        action_name == "compute_extrapolation" || action_name == "compute_dos" ||
+        action_name == "compute_ic" || action_name == "compute_gkma" ||
+        action_name == "compute_hnema" || action_name == "compute_hnemdec" ||
+        action_name == "compute_hnemd" || action_name == "compute_hac" ||
+        action_name == "compute_msd" || action_name == "compute_sdc" ||
+        action_name == "compute_shc" || action_name == "compute_viscosity" ||
+        action_name == "compute_lsqt" || action_name == "plumed" || action_name == "add_spring") {
+        PRINT_INPUT_ERROR((action_name + " is incompatible with mc within a run.").c_str());
+      }
+    }
   }
   if (has_deform && has_enhanced_sampling) {
     PRINT_INPUT_ERROR("Enhanced sampling V1A does not support box deformation.");
@@ -386,6 +494,46 @@ void Measure::pre_run(
     PRINT_INPUT_ERROR("Cannot have more than one HNEMD method within one run.");
   }
 
+  for (const auto& action_name : action_names) {
+    if (
+      adaptive_time_step && (action_name == "compute_msd" || action_name == "compute_sdc" ||
+                             action_name == "compute_dos" || action_name == "compute_ic" ||
+                             action_name == "compute_hac" || action_name == "compute_viscosity" ||
+                             action_name == "compute_shc" || action_name == "compute_gkma" ||
+                             action_name == "compute_hnema" || action_name == "compute_hnemd" ||
+                             action_name == "compute_hnemdec")) {
+      PRINT_INPUT_ERROR((action_name + " requires a fixed time step.").c_str());
+    }
+    if (
+      (action_name == "compute_hac" || action_name == "compute_viscosity" ||
+       action_name == "compute_ic" || action_name == "compute_hnemd" ||
+       action_name == "compute_hnema" || action_name == "compute_hnemdec") &&
+      !integrate.has_reference_temperature()) {
+      PRINT_INPUT_ERROR(
+        (action_name + " requires a valid reference temperature from a thermostatted ensemble.")
+          .c_str());
+    }
+    if (
+      has_hnemd_force &&
+      (action_name == "add_force" || action_name == "add_efield" || action_name == "add_spring" ||
+       action_name == "add_random_force" || action_name == "electron_stop" ||
+       action_name == "plumed" || action_name == "enhanced_sampling")) {
+      PRINT_INPUT_ERROR((action_name + " is incompatible with HNEMD/HNEMA within a run.").c_str());
+    }
+  }
+}
+
+void Measure::pre_run(
+  const int number_of_steps,
+  const double time_step,
+  const bool adaptive_time_step,
+  Integrate& integrate,
+  std::vector<Group>& group,
+  Atom& atom,
+  Box& box,
+  Force& force)
+{
+  check_compatibility(adaptive_time_step, integrate, group, force);
   for (auto& action : actions_) {
     action->pre_run(number_of_steps, time_step, integrate, group, atom, box, force);
   }
@@ -405,49 +553,29 @@ void Measure::setup_force(
 }
 
 void Measure::post_run(
-  Atom& atom,
-  Box& box,
-  Integrate& integrate,
-  const int number_of_steps,
-  const double time_step,
-  const double temperature)
+  const int number_of_steps, const double time_step, Integrate& integrate, Atom& atom, Box& box)
 {
-
   for (auto& action : actions_) {
-    action->post_run(atom, box, integrate, number_of_steps, time_step, temperature);
+    action->post_run(number_of_steps, time_step, integrate, atom, box);
   }
-
   actions_.clear();
+  potential_evaluator_.reset();
 }
 
 void Measure::end_of_step(
   const int number_of_steps,
-  int step,
-  const int fixed_group,
-  const int move_group,
+  const int step,
   const double global_time,
-  const double temperature,
   Integrate& integrate,
-  Box& box,
   std::vector<Group>& group,
-  GPU_Vector<double>& thermo,
   Atom& atom,
+  Box& box,
+  GPU_Vector<double>& thermo,
   Force& force)
 {
   for (auto& action : actions_) {
     action->end_of_step(
-      number_of_steps,
-      step,
-      fixed_group,
-      move_group,
-      global_time,
-      temperature,
-      integrate,
-      box,
-      group,
-      thermo,
-      atom,
-      force);
+      number_of_steps, step, global_time, integrate, group, atom, box, thermo, force);
   }
 }
 
@@ -466,6 +594,7 @@ void Measure::post_integrate1(
 }
 
 void Measure::pre_force(
+  const int number_of_steps,
   const int step,
   const double time_step,
   Integrate& integrate,
@@ -475,7 +604,7 @@ void Measure::pre_force(
   Force& force)
 {
   for (auto& action : actions_) {
-    action->pre_force(step, time_step, integrate, group, atom, box, force);
+    action->pre_force(number_of_steps, step, time_step, integrate, group, atom, box, force);
   }
 }
 

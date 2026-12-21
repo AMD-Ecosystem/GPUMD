@@ -26,6 +26,7 @@ public:
   struct ParaMB {
     bool use_typewise_cutoff_zbl = false;
     float typewise_cutoff_zbl_factor = 0.0f;
+    int smooth_cutoff = 1;
     float rc_radial_max = 0.0f;
     float rc_angular_max = 0.0f;
     float rc_radial[NUM_ELEMENTS];  // radial cutoff
@@ -93,6 +94,6 @@ public:
     float* g_pe);
 
 private:
-  GPU_Vector<float> nep_parameters; // parameters to be optimized
+  GPU_Vector<float> nep_parameters_; // parameters to be optimized
   void update_potential(float* parameters, ANN& ann);
 };

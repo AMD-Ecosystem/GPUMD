@@ -15,11 +15,13 @@
 
 // Chengbing Chen: packed forward and transposed spin projections.
 #pragma once
-#include "spin_tables.cuh"
+#include "utilities/nep_spin/spin_tables.cuh"
+#ifndef __CUDACC_RTC__
 #include <algorithm>
 #include <cstdlib>
 #include <tuple>
 #include <vector>
+#endif
 
 namespace nep_spin
 {
@@ -84,6 +86,7 @@ struct View {
   const Harmonic* harmonics;
   int harmonic_count;
 };
+#ifndef __CUDACC_RTC__
 struct Layout {
   std::vector<Primitive> primitives;
   std::vector<Sector> sectors;
@@ -188,11 +191,14 @@ struct Layout {
             centers.push_back({primitive.offset + m, sector.offset + m, p - 1});
       }
   }
-  int parameter_count(int radial_channels) const
+  int parameter_count(int radial_weights_per_channel) const
   {
-    return channels * (radial_channels + path_count + static_cast<int>(primitives.size()) - 1);
+    return channels *
+           (radial_weights_per_channel + path_count + static_cast<int>(primitives.size()) - 1);
   }
 };
+
+#endif
 
 constexpr bool large_polynomial_density(int l, int order)
 {
@@ -207,6 +213,26 @@ constexpr bool warp_training_forward(int l, int order, int soc)
 constexpr bool fused_training_adjoint(int c, int l, int order, int soc)
 {
   return c > 1 && warp_training_forward(l, order, soc);
+}
+
+constexpr bool quadratic_training_layout(int c, int l, int order)
+{
+  return c == 3 && l == 2 && order == 2;
+}
+
+constexpr int training_tile(int l, int order) { return l == 2 && order == 2 ? 2 : 1; }
+
+constexpr int training_forward_threads(int c, int l, int order, int soc)
+{
+  return c * (warp_training_forward(l, order, soc) ? 32 : training_tile(l, order));
+}
+
+constexpr int training_force_threads(int c, int l, int order, int soc)
+{
+  const bool quadratic = quadratic_training_layout(c, l, order);
+  const bool fused = fused_training_adjoint(c, l, order, soc);
+  const int batches = quadratic || fused ? (c + 2) / 3 : c;
+  return batches * (quadratic ? 4 : fused ? 32 : training_tile(l, order));
 }
 
 struct ProjectionRow {
@@ -226,6 +252,7 @@ constexpr bool compact_fused_rows(int lanes, int elements, bool fused)
 
 struct SpinProjection {
   static constexpr int width = 32;
+#ifndef __CUDACC_RTC__
   std::vector<ProjectionRow> rows;
   std::vector<ProjectionTerm> packed;
   std::vector<float> neighbor_weights;
@@ -234,14 +261,11 @@ struct SpinProjection {
   {
     const int harmonics = (layout.lmax + 1) * (layout.lmax + 1);
     const int outputs = transpose ? harmonics * layout.spin_components : layout.components;
-    auto density_index = [&](const Term& t) {
-      return t.geometry * layout.spin_components + (t.neighbor ? t.spin : 0);
-    };
     std::vector<std::vector<int>> by_output(outputs);
     for (int t = 0; t < static_cast<int>(layout.terms.size()); ++t) {
       const Term& term = layout.terms[t];
-      const int density =
-        paired ? term.geometry * layout.spin_components + term.spin : density_index(term);
+      const int density = paired ? term.geometry * layout.spin_components + term.spin
+                                 : density_index(term, layout.spin_components);
       by_output[transpose ? density : term.output].push_back(t);
     }
     // Center and neighbor couplings for a given (geometry, spin, output) use the same moment.
@@ -255,14 +279,18 @@ struct SpinProjection {
         for (int t : row) {
           if (!layout.terms[t].neighbor)
             continue;
-          auto match = std::find_if(centers.begin(), centers.end(), [&](int local) {
-            return partner[local] < 0 && layout.terms[local].output == layout.terms[t].output;
-          });
-          if (match == centers.end()) {
+          int match = -1;
+          for (int local : centers) {
+            if (partner[local] < 0 && layout.terms[local].output == layout.terms[t].output) {
+              match = local;
+              break;
+            }
+          }
+          if (match < 0) {
             centers.push_back(t);
             partner[t] = t;
           } else {
-            partner[*match] = t;
+            partner[match] = t;
           }
         }
         row.swap(centers);
@@ -271,8 +299,7 @@ struct SpinProjection {
     for (int m = 0; m < outputs; ++m)
       rows.push_back({m, 0, static_cast<int>(by_output[m].size())});
     // Group similar-length rows so lanes read adjacent entries and finish together.
-    std::stable_sort(
-      rows.begin(), rows.end(), [](ProjectionRow a, ProjectionRow b) { return a.count > b.count; });
+    std::stable_sort(rows.begin(), rows.end(), longer_row);
     const int channels = weights ? layout.channels : 1;
     for (int base = 0; base < outputs; base += width) {
       const int start = static_cast<int>(packed.size());
@@ -287,7 +314,7 @@ struct SpinProjection {
         for (int k = 0; k < row.count; ++k) {
           const int t = by_output[row.output][k];
           const Term& term = layout.terms[t];
-          const int input = transpose ? term.output : density_index(term);
+          const int input = transpose ? term.output : density_index(term, layout.spin_components);
           for (int c = 0; c < channels; ++c) {
             const int offset = row.begin + (k * channels + c) * width;
             float weight = term.coefficient;
@@ -312,5 +339,17 @@ struct SpinProjection {
       }
     }
   }
+
+private:
+  static int density_index(const Term& term, int spin_components)
+  {
+    return term.geometry * spin_components + (term.neighbor ? term.spin : 0);
+  }
+
+  static bool longer_row(const ProjectionRow& a, const ProjectionRow& b)
+  {
+    return a.count > b.count;
+  }
+#endif
 };
 } // namespace nep_spin

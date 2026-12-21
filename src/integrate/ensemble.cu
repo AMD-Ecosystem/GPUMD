@@ -22,15 +22,13 @@ Major contributors:
 ------------------------------------------------------------------------------*/
 
 #include "ensemble.cuh"
+#include "npt_utilities.cuh"
 #include "utilities/common.cuh"
 #include "utilities/gpu_macro.cuh"
 #include <cstring>
 #define DIM 3
 
-Ensemble::Ensemble(void)
-{
-  // nothing now
-}
+Ensemble::Ensemble() : energy_transferred{} {}
 
 Ensemble::~Ensemble(void) = default;
 
@@ -46,83 +44,6 @@ void Ensemble::initialize_group_com_velocity_workspace(const int number_of_group
   group_com_velocity_y_.resize(number_of_groups);
   group_com_velocity_z_.resize(number_of_groups);
 }
-
-#ifdef USE_NEPCG
-static __global__ void gpu_velocity_verlet_cg(
-  const bool is_step1,
-  const int number_of_groups,
-  const int* group_size,
-  const int* group_size_sum,
-  const int* group_contents,
-  const double g_time_step,
-  const double* g_mass,
-  double* g_x,
-  double* g_y,
-  double* g_z,
-  double* g_vx,
-  double* g_vy,
-  double* g_vz,
-  const double* g_fx,
-  const double* g_fy,
-  const double* g_fz)
-{
-  const int g = blockIdx.x * blockDim.x + threadIdx.x;
-  if (g < number_of_groups) {
-    const double time_step = g_time_step;
-    const double time_step_half = time_step * 0.5;
-
-    double vcx = 0.0;
-    double vcy = 0.0;
-    double vcz = 0.0;
-    double mc = 0.0;
-    for (int n = 0; n < group_size[g]; ++n) {
-      int i = group_contents[group_size_sum[g] + n];
-      double vx = g_vx[i];
-      double vy = g_vy[i];
-      double vz = g_vz[i];
-      const double mass_inv = 1.0 / g_mass[i];
-      const double ax = g_fx[i] * mass_inv;
-      const double ay = g_fy[i] * mass_inv;
-      const double az = g_fz[i] * mass_inv;
-      vx += ax * time_step_half;
-      vy += ay * time_step_half;
-      vz += az * time_step_half;
-      vcx += vx * g_mass[i];
-      vcy += vy * g_mass[i];
-      vcz += vz * g_mass[i];
-      mc += g_mass[i];
-    }
-    vcx /= mc;
-    vcy /= mc;
-    vcz /= mc;
-
-    for (int n = 0; n < group_size[g]; ++n) {
-      int i = group_contents[group_size_sum[g] + n];
-      double vx = g_vx[i];
-      double vy = g_vy[i];
-      double vz = g_vz[i];
-      const double mass_inv = 1.0 / g_mass[i];
-      const double ax = g_fx[i] * mass_inv;
-      const double ay = g_fy[i] * mass_inv;
-      const double az = g_fz[i] * mass_inv;
-      vx += ax * time_step_half;
-      vy += ay * time_step_half;
-      vz += az * time_step_half;
-      vx -= vcx;
-      vy -= vcy;
-      vz -= vcz;
-      g_vx[i] = vx;
-      g_vy[i] = vy;
-      g_vz[i] = vz;
-      if (is_step1) {
-        g_x[i] += vx * time_step;
-        g_y[i] += vy * time_step;
-        g_z[i] += vz * time_step;
-      }
-    }
-  }
-}
-#endif
 
 static __global__ void gpu_velocity_verlet(
   const bool is_step1,
@@ -332,6 +253,7 @@ void Ensemble::velocity_verlet_v(
     atom.force_per_atom.data(),
     atom.force_per_atom.data() + n,
     atom.force_per_atom.data() + 2 * n);
+  GPU_CHECK_KERNEL
 }
 
 void Ensemble::velocity_verlet_x(
@@ -359,35 +281,33 @@ void Ensemble::velocity_verlet_x(
     atom.velocity_per_atom.data(),
     atom.velocity_per_atom.data() + n,
     atom.velocity_per_atom.data() + 2 * n);
+  GPU_CHECK_KERNEL
 }
 
 void Ensemble::velocity_verlet(
   const bool is_step1,
   const double time_step,
   const std::vector<Group>& group,
-  const GPU_Vector<double>& mass,
-  const GPU_Vector<double>& force_per_atom,
-  GPU_Vector<double>& position_per_atom,
-  GPU_Vector<double>& velocity_per_atom,
+  Atom& atom,
   const gpuStream_t stream)
 {
-  const int number_of_atoms = mass.size();
+  const int number_of_atoms = atom.mass.size();
 
   if (fixed_group == -1) {
     gpu_velocity_verlet<<<(number_of_atoms - 1) / 128 + 1, 128, 0, stream>>>(
       is_step1,
       number_of_atoms,
       time_step,
-      mass.data(),
-      position_per_atom.data(),
-      position_per_atom.data() + number_of_atoms,
-      position_per_atom.data() + number_of_atoms * 2,
-      velocity_per_atom.data(),
-      velocity_per_atom.data() + number_of_atoms,
-      velocity_per_atom.data() + 2 * number_of_atoms,
-      force_per_atom.data(),
-      force_per_atom.data() + number_of_atoms,
-      force_per_atom.data() + 2 * number_of_atoms);
+      atom.mass.data(),
+      atom.position_per_atom.data(),
+      atom.position_per_atom.data() + number_of_atoms,
+      atom.position_per_atom.data() + number_of_atoms * 2,
+      atom.velocity_per_atom.data(),
+      atom.velocity_per_atom.data() + number_of_atoms,
+      atom.velocity_per_atom.data() + 2 * number_of_atoms,
+      atom.force_per_atom.data(),
+      atom.force_per_atom.data() + number_of_atoms,
+      atom.force_per_atom.data() + 2 * number_of_atoms);
   } else {
     gpu_velocity_verlet<<<(number_of_atoms - 1) / 128 + 1, 128, 0, stream>>>(
       is_step1,
@@ -399,52 +319,19 @@ void Ensemble::velocity_verlet(
       move_velocity[2],
       group[fixed_grouping_method].label.data(),
       time_step,
-      mass.data(),
-      position_per_atom.data(),
-      position_per_atom.data() + number_of_atoms,
-      position_per_atom.data() + number_of_atoms * 2,
-      velocity_per_atom.data(),
-      velocity_per_atom.data() + number_of_atoms,
-      velocity_per_atom.data() + 2 * number_of_atoms,
-      force_per_atom.data(),
-      force_per_atom.data() + number_of_atoms,
-      force_per_atom.data() + 2 * number_of_atoms);
+      atom.mass.data(),
+      atom.position_per_atom.data(),
+      atom.position_per_atom.data() + number_of_atoms,
+      atom.position_per_atom.data() + number_of_atoms * 2,
+      atom.velocity_per_atom.data(),
+      atom.velocity_per_atom.data() + number_of_atoms,
+      atom.velocity_per_atom.data() + 2 * number_of_atoms,
+      atom.force_per_atom.data(),
+      atom.force_per_atom.data() + number_of_atoms,
+      atom.force_per_atom.data() + 2 * number_of_atoms);
   }
   GPU_CHECK_KERNEL
 }
-
-#ifdef USE_NEPCG
-void Ensemble::velocity_verlet_cg(
-  const bool is_step1,
-  const double time_step,
-  const std::vector<Group>& group,
-  const GPU_Vector<double>& mass,
-  const GPU_Vector<double>& force_per_atom,
-  GPU_Vector<double>& position_per_atom,
-  GPU_Vector<double>& velocity_per_atom)
-{
-  const int number_of_atoms = mass.size();
-
-  gpu_velocity_verlet_cg<<<(group[0].number - 1) / 128 + 1, 128>>>(
-    is_step1,
-    group[0].number,
-    group[0].size.data(),
-    group[0].size_sum.data(),
-    group[0].contents.data(),
-    time_step,
-    mass.data(),
-    position_per_atom.data(),
-    position_per_atom.data() + number_of_atoms,
-    position_per_atom.data() + number_of_atoms * 2,
-    velocity_per_atom.data(),
-    velocity_per_atom.data() + number_of_atoms,
-    velocity_per_atom.data() + 2 * number_of_atoms,
-    force_per_atom.data(),
-    force_per_atom.data() + number_of_atoms,
-    force_per_atom.data() + 2 * number_of_atoms);
-  GPU_CHECK_KERNEL
-}
-#endif
 
 int Ensemble::get_number_of_atoms_for_temperature(
   const int number_of_atoms, const std::vector<Group>& group) const
@@ -460,6 +347,22 @@ int Ensemble::get_number_of_atoms_for_temperature(
 }
 
 // Find some thermodynamic properties.
+void Ensemble::find_thermo(
+  const double volume,
+  const std::vector<Group>& group,
+  const Atom& atom,
+  GPU_Vector<double>& thermo)
+{
+  find_thermo(
+    volume,
+    group,
+    atom.mass,
+    atom.potential_per_atom,
+    atom.velocity_per_atom,
+    atom.virial_per_atom,
+    thermo);
+}
+
 void Ensemble::find_thermo(
   const double volume,
   const std::vector<Group>& group,
@@ -491,7 +394,6 @@ gpu_scale_velocity(const int N, const double factor, double* g_vx, double* g_vy,
   }
 }
 
-// wrapper of the above kernel
 void Ensemble::scale_velocity_global(const double factor, GPU_Vector<double>& velocity_per_atom)
 {
   const int number_of_atoms = velocity_per_atom.size() / 3;
@@ -581,7 +483,6 @@ static __global__ void gpu_find_vc_and_ke(
   }
 }
 
-// wrapper of the above kernel
 void Ensemble::find_vc_and_ke(
   const std::vector<Group>& group,
   const GPU_Vector<double>& mass,
@@ -654,7 +555,6 @@ static __global__ void gpu_scale_velocity(
   }
 }
 
-// wrapper of the above kernel
 void Ensemble::scale_velocity_local(
   const double factor_1,
   const double factor_2,
@@ -681,5 +581,34 @@ void Ensemble::scale_velocity_local(
     velocity_per_atom.data(),
     velocity_per_atom.data() + number_of_atoms,
     velocity_per_atom.data() + 2 * number_of_atoms);
+  GPU_CHECK_KERNEL
+}
+
+void Ensemble::scale_positions_npt(Atom& atom, const double* factors)
+{
+  const int n = atom.number_of_atoms;
+  double* x = atom.position_per_atom.data();
+  const int blocks = (n - 1) / 128 + 1;
+  if (num_target_pressure_components == 1) {
+    gpu_pressure_isotropic<<<blocks, 128>>>(n, factors[0], x, x + n, x + 2 * n);
+  } else if (num_target_pressure_components == 3) {
+    gpu_pressure_orthogonal<<<blocks, 128>>>(
+      n, factors[0], factors[1], factors[2], x, x + n, x + 2 * n);
+  } else {
+    gpu_pressure_triclinic<<<blocks, 128>>>(
+      n,
+      factors[0],
+      factors[1],
+      factors[2],
+      factors[3],
+      factors[4],
+      factors[5],
+      factors[6],
+      factors[7],
+      factors[8],
+      x,
+      x + n,
+      x + 2 * n);
+  }
   GPU_CHECK_KERNEL
 }

@@ -45,74 +45,69 @@ public:
 
   LSQT(const std::vector<std::string>& tokens);
   void parse(const std::vector<std::string>& tokens);
-  virtual void pre_run(
+  void pre_run(
     const int number_of_steps,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void end_of_step(
+  void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
-    Atom& atom,
-    Force& force);
-
-  virtual void post_run(
     Atom& atom,
     Box& box,
-    Integrate& integrate,
+    GPU_Vector<double>& thermo,
+    Force& force) override;
+
+  void post_run(
     const int number_of_steps,
     const double time_step,
-    const double temperature);
-  void find_dos_and_velocity(Atom& atom, Box& box);
-  void find_sigma(Atom& atom, Box& box, const int step);
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
+  void find_dos_and_velocity();
+  void find_sigma(Box& box, const int step);
 
 private:
 #ifndef USE_GRAPHENE_TB
-  TB tb;
+  TB tb_;
 #endif
-  bool compute = false;
-  int number_of_atoms;
-  int number_of_orbitals;
-  int transport_direction;
-  int number_of_moments;
-  int number_of_energy_points;
-  int number_of_steps;
-  double maximum_energy;
-  double time_step;
+  bool compute_ = false;
+  int number_of_atoms_;
+  int number_of_orbitals_;
+  int transport_direction_;
+  int number_of_moments_;
+  int number_of_energy_points_;
+  double maximum_energy_;
+  double time_step_;
 
   GPU_Exclusive_Scan cell_scan_;
-  GPU_Vector<int> cell_count;
-  GPU_Vector<int> cell_count_sum;
-  GPU_Vector<int> cell_contents;
-  GPU_Vector<int> NN_atom;
-  GPU_Vector<int> NL_atom;
-  GPU_Vector<int> NN;
-  GPU_Vector<int> NL;
+  GPU_Vector<int> cell_count_;
+  GPU_Vector<int> cell_count_sum_;
+  GPU_Vector<int> cell_contents_;
+  GPU_Vector<int> NN_atom_;
+  GPU_Vector<int> NL_atom_;
+  GPU_Vector<int> NN_;
+  GPU_Vector<int> NL_;
 
-  GPU_Vector<double> xx;
-  GPU_Vector<double> Hr;
-  GPU_Vector<double> Hi;
-  GPU_Vector<double> U;
+  GPU_Vector<double> xx_;
+  GPU_Vector<double> Hr_;
+  GPU_Vector<double> Hi_;
+  GPU_Vector<double> U_;
 
-  GPU_Vector<double> slr;
-  GPU_Vector<double> sli;
-  GPU_Vector<double> srr;
-  GPU_Vector<double> sri;
-  GPU_Vector<double> scr;
-  GPU_Vector<double> sci;
+  GPU_Vector<double> slr_;
+  GPU_Vector<double> sli_;
+  GPU_Vector<double> srr_;
+  GPU_Vector<double> sri_;
+  GPU_Vector<double> scr_;
+  GPU_Vector<double> sci_;
 
-  std::vector<double> E;
-  std::vector<double> sigma;
+  std::vector<double> E_;
+  std::vector<double> sigma_;
 };

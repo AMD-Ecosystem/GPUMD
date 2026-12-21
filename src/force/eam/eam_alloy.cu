@@ -23,25 +23,32 @@ Major contributors:
 #include "force/neighbor.cuh"
 #include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
+#include "utilities/read_file.cuh"
 
-#include <cstring>
+#include <algorithm>
+#include <climits>
+#include <cmath>
 #include <fstream>
+#include <limits>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <vector>
 #define BLOCK_SIZE_FORCE 256
+
+static void input_error(const char* filename, const std::string& message)
+{
+  PRINT_INPUT_ERROR(("EAM/alloy " + std::string(filename) + ": " + message).c_str());
+}
 
 // LAMMPS-style Hermite cubic spline using centered finite-difference derivatives.
 // Fills `out[m] = (a, b, c, d)` so that on interval m ∈ [0, n-2]:
 //   f(r) = a + b*dx + c*dx^2 + d*dx^3,  dx = r - m*h
 // For m = n-1 we store (y[n-1], y'(n-1)/h, 0, 0) — a linear extrapolation guard.
-static void compute_lammps_spline(float h, const std::vector<float>& y, std::vector<float4>& out)
+static std::vector<float4>
+compute_lammps_spline(const char* filename, float h, const std::vector<float>& y, const char* field)
 {
   const int n = static_cast<int>(y.size());
-  out.assign(n, make_float4(0.0f, 0.0f, 0.0f, 0.0f));
-  if (n < 2)
-    return;
+  std::vector<float4> out(n, make_float4(0.0f, 0.0f, 0.0f, 0.0f));
 
   // Derivative with respect to the normalized coordinate p = r/h (so dp per grid step = 1)
   std::vector<float> fp(n, 0.0f);
@@ -70,6 +77,12 @@ static void compute_lammps_spline(float h, const std::vector<float>& y, std::vec
   }
   out[n - 1].x = y[n - 1];
   out[n - 1].y = fp[n - 1] * inv_h;
+  for (const auto& c : out) {
+    if (!std::isfinite(c.x) || !std::isfinite(c.y) || !std::isfinite(c.z) || !std::isfinite(c.w)) {
+      input_error(filename, std::string("Non-finite ") + field + " spline coefficient.");
+    }
+  }
+  return out;
 }
 
 // Spline coefficients are stored interleaved as float4 = (a, b, c, d) per (type, interval),
@@ -119,149 +132,163 @@ __device__ inline void pair_value_and_deriv(
   der = c.y + (2.0f * c.z + 3.0f * c.w * dx) * dx;
 }
 
-EAMAlloy::EAMAlloy(const char* filename, const int number_of_atoms, const int max_neighbor)
+EAMAlloy::EAMAlloy(const char* filename, const int number_of_atoms)
 {
-  initialize_eamalloy(filename, number_of_atoms);
+  initialize_eamalloy(filename);
 
-  neighbor_manager.initialize(eam_data.rc, number_of_atoms, 1);
-  neighbor_manager.set_candidate_capacity(max_neighbor);
-  eam_data.d_F_rho_i_g.resize(number_of_atoms);
+  rc = eam_data_.rc;
+  neighbor_manager_.initialize_auto(rc, number_of_atoms);
+  eam_data_.d_F_rho_i_g.resize(number_of_atoms);
 }
 
-void EAMAlloy::initialize_eamalloy(const char* filename, const int number_of_atoms)
+static int read_count(const char* filename, const std::string& token, const char* field)
 {
-  std::ifstream file(filename);
-  if (!file.is_open()) {
-    throw std::runtime_error("Cannot open file: " + std::string(filename));
+  std::istringstream input(token);
+  int value = 0;
+  if (!(input >> value) || !input.eof() || value <= 0) {
+    input_error(filename, std::string("Invalid ") + field + ".");
   }
-  std::vector<std::string> lines;
-  std::string line;
-  while (std::getline(file, line)) {
-    lines.push_back(line);
-  }
-  file.close();
+  return value;
+}
 
-  std::vector<std::string> data_words;
-  for (size_t i = 3; i < lines.size(); ++i) {
-    std::istringstream iss(lines[i]);
-    std::string word;
-    while (iss >> word) {
-      data_words.push_back(word);
+static float read_value(const char* filename, const std::string& token, const char* field)
+{
+  double value = 0.0;
+  if (!is_valid_real(token, &value) || std::abs(value) > std::numeric_limits<float>::max()) {
+    input_error(filename, std::string("Invalid ") + field + " value '" + token + "'.");
+  }
+  return static_cast<float>(value);
+}
+
+static void read_section(
+  std::ifstream& file,
+  const char* filename,
+  std::vector<float>& values,
+  int count,
+  const char* field)
+{
+  std::string line;
+  while (count > 0) {
+    if (!std::getline(file, line)) {
+      input_error(filename, std::string("Incomplete ") + field + " table.");
+    }
+    for (const auto& token : get_tokens_without_comments(line)) {
+      values.push_back(read_value(filename, token, field));
+      if (--count == 0) {
+        break;
+      }
     }
   }
+}
 
-  size_t index = 0;
-  eam_data.Nelements = std::stoi(data_words[index++]);
-  eam_data.elements_list.assign(
-    data_words.begin() + index, data_words.begin() + index + eam_data.Nelements);
+void EAMAlloy::initialize_eamalloy(const char* filename)
+{
+  std::ifstream file(filename);
+  if (!file) {
+    input_error(filename, "Cannot open file.");
+  }
+  const auto header = get_tokens(file);
+  std::string line;
+  std::getline(file, line);
+  std::getline(file, line);
+  const auto elements = get_tokens_without_comments(file);
+  if (header.size() < 3 || header[0] != "eam/alloy") {
+    input_error(filename, "Invalid header on line 1.");
+  }
+  const int n = read_count(filename, header[1], "element count");
+  if (
+    static_cast<size_t>(n) != header.size() - 2 || elements.size() != header.size() - 1 ||
+    read_count(filename, elements[0], "element count") != n ||
+    !std::equal(elements.begin() + 1, elements.end(), header.begin() + 2)) {
+    input_error(filename, "Element lists on lines 1 and 4 must match.");
+  }
+  eam_data_.Nelements = n;
+  eam_data_.elements_list.assign(elements.begin() + 1, elements.end());
 
-  printf("Use %d-element EAM/Alloy potential with element(s): ", eam_data.Nelements);
-  for (int i = 0; i < eam_data.Nelements; ++i) {
-    printf("%s ", eam_data.elements_list[i].c_str());
+  printf("Use %d-element EAM/Alloy potential with element(s): ", eam_data_.Nelements);
+  for (int i = 0; i < eam_data_.Nelements; ++i) {
+    printf("%s ", eam_data_.elements_list[i].c_str());
   }
   printf("\n");
 
-  index += eam_data.Nelements;
-  eam_data.nrho = std::stoi(data_words[index++]);
-  eam_data.drho = std::stod(data_words[index++]);
-  eam_data.nr = std::stoi(data_words[index++]);
-  eam_data.dr = std::stod(data_words[index++]);
-  eam_data.rc = std::stod(data_words[index++]);
-
-  // Host-side raw tabulated values (used only during initialization).
-  std::vector<float> F_rho(eam_data.Nelements * eam_data.nrho, 0.0f);
-  std::vector<float> rho_r(eam_data.Nelements * eam_data.nr, 0.0f);
-  std::vector<float> phi_r(eam_data.Nelements * eam_data.Nelements * eam_data.nr, 0.0f);
-
-  // Section reader: reads n_values starting at the current line_idx, one line at a time.
-  // After reading the required count, any leftover tokens on the last line are discarded
-  // and line_idx advances to the next line. This matches LAMMPS's TextFileReader::next_dvector
-  // convention, where each section starts on a new line.
-  int line_idx = 5;
-  auto read_section = [&](float* dst, int n_values) {
-    int count = 0;
-    while (count < n_values && line_idx < static_cast<int>(lines.size())) {
-      std::istringstream iss(lines[line_idx]);
-      std::string tok;
-      while (iss >> tok && count < n_values) {
-        try {
-          dst[count] = std::stod(tok);
-          count++;
-        } catch (const std::invalid_argument&) {
-          break;
-        }
-      }
-      line_idx++;
-    }
-  };
-  for (int i = 0; i < eam_data.Nelements; ++i) {
-    line_idx++; // skip per-element info line
-    read_section(F_rho.data() + i * eam_data.nrho, eam_data.nrho);
-    read_section(rho_r.data() + i * eam_data.nr, eam_data.nr);
+  const auto grid = get_tokens_without_comments(file);
+  if (grid.size() != 5) {
+    input_error(filename, "Expected nrho, drho, nr, dr and cutoff on line 5.");
+  }
+  const int nrho = read_count(filename, grid[0], "nrho");
+  const int nr = read_count(filename, grid[2], "nr");
+  if (nrho < 2 || nr < 2 || nrho > INT_MAX / n || nr > INT_MAX / n / n) {
+    input_error(filename, "Invalid grid dimensions.");
+  }
+  eam_data_.nrho = nrho;
+  eam_data_.nr = nr;
+  eam_data_.drho = read_value(filename, grid[1], "drho");
+  eam_data_.dr = read_value(filename, grid[3], "dr");
+  eam_data_.rc = read_value(filename, grid[4], "cutoff");
+  if (eam_data_.drho <= 0.0f || eam_data_.dr <= 0.0f || eam_data_.rc <= 0.0f) {
+    input_error(filename, "Grid spacings and cutoff must be positive.");
+  }
+  if (eam_data_.rc * (1.0f / eam_data_.dr) >= static_cast<float>(INT_MAX)) {
+    input_error(filename, "Cutoff exceeds the radial index range.");
   }
 
-  // phi_r is stored as r*phi(r) (LAMMPS z2r convention); each pair block starts on a new line.
-  // Lower-triangular (i >= j) blocks are read from the file and mirrored.
-  for (int i = 0; i < eam_data.Nelements; ++i) {
+  std::vector<float> F_rho, rho_r, phi_r;
+  for (int i = 0; i < n; ++i) {
+    if (get_tokens_without_comments(file).size() < 2) {
+      input_error(filename, "Missing element data for " + eam_data_.elements_list[i] + ".");
+    }
+    read_section(file, filename, F_rho, nrho, "embedding");
+    read_section(file, filename, rho_r, nr, "density");
+  }
+  for (int i = 0; i < n; ++i) {
     for (int j = 0; j <= i; ++j) {
-      read_section(phi_r.data() + (i * eam_data.Nelements + j) * eam_data.nr, eam_data.nr);
-      if (i != j) {
-        for (int k = 0; k < eam_data.nr; ++k) {
-          size_t idx_ij = (i * eam_data.Nelements + j) * eam_data.nr + k;
-          size_t idx_ji = (j * eam_data.Nelements + i) * eam_data.nr + k;
-          phi_r[idx_ji] = phi_r[idx_ij];
-        }
-      }
+      read_section(file, filename, phi_r, nr, "pair");
     }
   }
 
   // Build packed (a,b,c,d) coefficient tables and upload to GPU.
-  std::vector<float4> F_rho_packed(eam_data.Nelements * eam_data.nrho);
-  std::vector<float4> rho_r_packed(eam_data.Nelements * eam_data.nr);
-  std::vector<float4> phi_r_packed(eam_data.Nelements * eam_data.Nelements * eam_data.nr);
+  std::vector<float4> F_rho_packed(eam_data_.Nelements * eam_data_.nrho);
+  std::vector<float4> rho_r_packed(eam_data_.Nelements * eam_data_.nr);
+  std::vector<float4> phi_r_packed(eam_data_.Nelements * eam_data_.Nelements * eam_data_.nr);
 
-  for (int i = 0; i < eam_data.Nelements; ++i) {
+  for (int i = 0; i < eam_data_.Nelements; ++i) {
     std::vector<float> y(
-      F_rho.begin() + i * eam_data.nrho, F_rho.begin() + (i + 1) * eam_data.nrho);
-    std::vector<float4> coef;
-    compute_lammps_spline(eam_data.drho, y, coef);
-    std::copy(coef.begin(), coef.end(), F_rho_packed.begin() + i * eam_data.nrho);
+      F_rho.begin() + i * eam_data_.nrho, F_rho.begin() + (i + 1) * eam_data_.nrho);
+    const auto coef = compute_lammps_spline(filename, eam_data_.drho, y, "embedding");
+    std::copy(coef.begin(), coef.end(), F_rho_packed.begin() + i * eam_data_.nrho);
   }
 
-  for (int i = 0; i < eam_data.Nelements; ++i) {
-    std::vector<float> y(rho_r.begin() + i * eam_data.nr, rho_r.begin() + (i + 1) * eam_data.nr);
-    std::vector<float4> coef;
-    compute_lammps_spline(eam_data.dr, y, coef);
-    std::copy(coef.begin(), coef.end(), rho_r_packed.begin() + i * eam_data.nr);
+  for (int i = 0; i < eam_data_.Nelements; ++i) {
+    std::vector<float> y(rho_r.begin() + i * eam_data_.nr, rho_r.begin() + (i + 1) * eam_data_.nr);
+    const auto coef = compute_lammps_spline(filename, eam_data_.dr, y, "density");
+    std::copy(coef.begin(), coef.end(), rho_r_packed.begin() + i * eam_data_.nr);
   }
 
-  for (int i = 0; i < eam_data.Nelements; ++i) {
-    for (int j = 0; j < eam_data.Nelements; ++j) {
-      const size_t base = (i * eam_data.Nelements + j) * eam_data.nr;
-      std::vector<float> y(phi_r.begin() + base, phi_r.begin() + base + eam_data.nr);
-      std::vector<float4> coef;
-      compute_lammps_spline(eam_data.dr, y, coef);
-      std::copy(coef.begin(), coef.end(), phi_r_packed.begin() + base);
+  auto pair = phi_r.begin();
+  for (int i = 0; i < n; ++i) {
+    for (int j = 0; j <= i; ++j) {
+      std::vector<float> y(pair, pair + nr);
+      pair += nr;
+      const auto coef = compute_lammps_spline(filename, eam_data_.dr, y, "pair");
+      std::copy(coef.begin(), coef.end(), phi_r_packed.begin() + (i * n + j) * nr);
+      if (i != j) {
+        std::copy(coef.begin(), coef.end(), phi_r_packed.begin() + (j * n + i) * nr);
+      }
     }
   }
 
-  eam_data.F_rho_g.resize(F_rho_packed.size());
-  eam_data.rho_r_g.resize(rho_r_packed.size());
-  eam_data.phi_r_g.resize(phi_r_packed.size());
-  eam_data.F_rho_g.copy_from_host(F_rho_packed.data(), F_rho_packed.size());
-  eam_data.rho_r_g.copy_from_host(rho_r_packed.data(), rho_r_packed.size());
-  eam_data.phi_r_g.copy_from_host(phi_r_packed.data(), phi_r_packed.size());
+  eam_data_.F_rho_g.resize(F_rho_packed.size());
+  eam_data_.rho_r_g.resize(rho_r_packed.size());
+  eam_data_.phi_r_g.resize(phi_r_packed.size());
+  eam_data_.F_rho_g.copy_from_host(F_rho_packed.data(), F_rho_packed.size());
+  eam_data_.rho_r_g.copy_from_host(rho_r_packed.data(), rho_r_packed.size());
+  eam_data_.phi_r_g.copy_from_host(phi_r_packed.data(), phi_r_packed.size());
 }
 
-EAMAlloy::~EAMAlloy(void)
-{
-  // nothing
-}
+EAMAlloy::~EAMAlloy() = default;
 
 static __global__ void find_force_eam_step1(
   const int N,
-  const int N1,
-  const int N2,
   const Box box,
   const int* __restrict__ g_NN_global,
   const int* __restrict__ g_NL_global,
@@ -283,9 +310,9 @@ static __global__ void find_force_eam_step1(
   const double* __restrict__ g_z,
   double* g_pe)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
 
-  if (n1 < N2) {
+  if (n1 < N) {
     int NN = g_NN_global[n1];
     double x1 = g_x[n1];
     double y1 = g_y[n1];
@@ -295,7 +322,7 @@ static __global__ void find_force_eam_step1(
     float pe_local = 0.0f;
 
     for (int i1 = 0; i1 < NN; ++i1) {
-      int n2 = g_NL_global[n1 + N * i1];
+      int n2 = g_NL_global[n1 + static_cast<size_t>(N) * i1];
       float x12 = g_x[n2] - x1;
       float y12 = g_y[n2] - y1;
       float z12 = g_z[n2] - z1;
@@ -342,8 +369,6 @@ static __global__ void find_force_eam_step1(
 
 static __global__ void find_force_eam_step2(
   const int N,
-  const int N1,
-  const int N2,
   const Box box,
   const int* __restrict__ g_NN,
   const int* __restrict__ g_NL,
@@ -364,9 +389,9 @@ static __global__ void find_force_eam_step2(
   double* g_fz,
   double* g_virial)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
 
-  if (n1 < N2) {
+  if (n1 < N) {
     int NN = g_NN[n1];
     double x1 = g_x[n1];
     double y1 = g_y[n1];
@@ -379,7 +404,7 @@ static __global__ void find_force_eam_step2(
     float vxy = 0.0f, vxz = 0.0f, vyz = 0.0f;
 
     for (int i1 = 0; i1 < NN; ++i1) {
-      int n2 = g_NL[n1 + N * i1];
+      int n2 = g_NL[n1 + static_cast<size_t>(N) * i1];
       float xij = g_x[n2] - x1;
       float yij = g_y[n2] - y1;
       float zij = g_z[n2] - z1;
@@ -444,50 +469,49 @@ static __global__ void find_force_eam_step2(
 
 // Force evaluation wrapper
 void EAMAlloy::compute(
+  const int number_of_atoms,
   Box& box,
   const GPU_Vector<int>& type,
   const GPU_Vector<double>& position_per_atom,
   GPU_Vector<double>& potential_per_atom,
   GPU_Vector<double>& force_per_atom,
-  GPU_Vector<double>& virial_per_atom)
+  GPU_Vector<double>& virial_per_atom,
+  const std::vector<Group>&,
+  const float)
 {
-  const int number_of_atoms = type.size();
+  int grid_size = (number_of_atoms - 1) / BLOCK_SIZE_FORCE + 1;
 
-  int grid_size = (N2 - N1 - 1) / BLOCK_SIZE_FORCE + 1;
-
-  if (box.is_small_box(eam_data.rc + 1.0)) {
+  if (box.is_small_box(eam_data_.rc + NEIGHBOR_SKIN)) {
     PRINT_INPUT_ERROR("Cannot use small box for EAM-alloy.");
   }
-  neighbor_manager.update(box, type, position_per_atom);
+  neighbor_manager_.update(number_of_atoms, box, position_per_atom);
 
-  const GPU_Vector<int>& NN = neighbor_manager.get_candidate_NN();
-  const GPU_Vector<int>& NL = neighbor_manager.get_candidate_NL();
+  const GPU_Vector<int>& NN = neighbor_manager_.get_candidate_NN();
+  const GPU_Vector<int>& NL = neighbor_manager_.get_candidate_NL();
 
-  const float4* F_rho_coef = eam_data.F_rho_g.data();
-  const float4* rho_r_coef = eam_data.rho_r_g.data();
-  const float4* phi_r_coef = eam_data.phi_r_g.data();
+  const float4* F_rho_coef = eam_data_.F_rho_g.data();
+  const float4* rho_r_coef = eam_data_.rho_r_g.data();
+  const float4* phi_r_coef = eam_data_.phi_r_g.data();
 
-  eam_data.d_F_rho_i_g.fill(0.0f);
+  eam_data_.d_F_rho_i_g.fill(0.0f);
   find_force_eam_step1<<<grid_size, BLOCK_SIZE_FORCE>>>(
     number_of_atoms,
-    N1,
-    N2,
     box,
     NN.data(),
     NL.data(),
     type.data(),
-    eam_data.nr,
-    eam_data.nrho,
-    eam_data.Nelements,
-    eam_data.rc,
-    eam_data.dr,
-    1.0f / eam_data.dr,
-    eam_data.drho,
-    1.0f / eam_data.drho,
+    eam_data_.nr,
+    eam_data_.nrho,
+    eam_data_.Nelements,
+    eam_data_.rc,
+    eam_data_.dr,
+    1.0f / eam_data_.dr,
+    eam_data_.drho,
+    1.0f / eam_data_.drho,
     F_rho_coef,
     rho_r_coef,
     phi_r_coef,
-    eam_data.d_F_rho_i_g.data(),
+    eam_data_.d_F_rho_i_g.data(),
     position_per_atom.data(),
     position_per_atom.data() + number_of_atoms,
     position_per_atom.data() + number_of_atoms * 2,
@@ -496,20 +520,18 @@ void EAMAlloy::compute(
 
   find_force_eam_step2<<<grid_size, BLOCK_SIZE_FORCE>>>(
     number_of_atoms,
-    N1,
-    N2,
     box,
     NN.data(),
     NL.data(),
     type.data(),
-    eam_data.nr,
-    eam_data.Nelements,
-    eam_data.rc,
-    eam_data.dr,
-    1.0f / eam_data.dr,
+    eam_data_.nr,
+    eam_data_.Nelements,
+    eam_data_.rc,
+    eam_data_.dr,
+    1.0f / eam_data_.dr,
     rho_r_coef,
     phi_r_coef,
-    eam_data.d_F_rho_i_g.data(),
+    eam_data_.d_F_rho_i_g.data(),
     position_per_atom.data(),
     position_per_atom.data() + number_of_atoms,
     position_per_atom.data() + number_of_atoms * 2,

@@ -53,31 +53,28 @@ public:
     Force& force) override;
 
   void post_run(
-    Atom& atom,
-    Box& box,
-    Integrate& integrate,
     const int number_of_steps,
     const double time_step,
-    const double temperature) override;
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
 
   void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
     Atom& atom,
+    Box& box,
+    GPU_Vector<double>& thermo,
     Force& force) override;
 
   FILE* f;
-  std::vector<std::unique_ptr<GPU_Vector<double>>> asi_list;
+  std::vector<GPU_Vector<double>> asi_list;
   GPU_Vector<double> gamma_full; // N x B_size
   GPU_Vector<double> gamma;      // maximum of each component: N
+  std::vector<double> cpu_gamma;
   GPU_Vector<double*> blas_A, blas_x, blas_y;
   std::vector<double*> cpu_blas_A, cpu_blas_x, cpu_blas_y;
   Atom* atom;

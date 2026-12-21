@@ -46,7 +46,7 @@ void parse_group(
   if (grouping_method < 0) {
     PRINT_INPUT_ERROR("Grouping method should >= 0.");
   }
-  if (grouping_method >= groups.size()) {
+  if (static_cast<size_t>(grouping_method) >= groups.size()) {
     PRINT_INPUT_ERROR("Grouping method should < number of grouping methods.");
   }
 
@@ -122,11 +122,7 @@ bool parse_dump_quantity(
     printf("    has mass.\n");
   } else if (token == "charge") {
     set_quantity(quantities.has_charge_, token, keyword);
-    if (is_nep_charge) {
-      printf("    has charge predicted by NEP-charge.\n");
-    } else {
-      printf("    has charge specified in model.xyz.\n");
-    }
+    printf("    has charge.\n");
   } else if (token == "bec") {
     set_quantity(quantities.has_bec_, token, keyword);
     if (is_nep_charge) {

@@ -15,6 +15,7 @@
 
 #pragma once
 #include "action.cuh"
+#include "measure/observer/potential_evaluator.cuh"
 #include "utilities/gpu_vector.cuh"
 #include <memory>
 #include <string>
@@ -26,22 +27,23 @@ class Force;
 class Group;
 class Integrate;
 class Ensemble;
+class RunInput;
 class Measure
 {
 public:
   bool parse_action(
     const std::vector<std::string>& tokens,
-    const int number_of_types,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force,
-    const std::string& first_potential_filename);
+    const std::string& first_potential_filename,
+    const RunInput& run_input);
 
   void pre_run(
     const int number_of_steps,
     const double time_step,
+    const bool adaptive_time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
@@ -57,25 +59,17 @@ public:
     Force& force);
 
   void post_run(
-    Atom& atom,
-    Box& box,
-    Integrate& integrate,
-    const int number_of_steps,
-    const double time_step,
-    const double temperature);
+    const int number_of_steps, const double time_step, Integrate& integrate, Atom& atom, Box& box);
 
   void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
     Atom& atom,
+    Box& box,
+    GPU_Vector<double>& thermo,
     Force& force);
 
   void post_integrate1(
@@ -88,6 +82,7 @@ public:
     Force& force);
 
   void pre_force(
+    const int number_of_steps,
     const int step,
     const double time_step,
     Integrate& integrate,
@@ -106,5 +101,13 @@ public:
     Force& force);
 
 private:
+  void check_compatibility(
+    const bool adaptive_time_step,
+    const Integrate& integrate,
+    const std::vector<Group>& group,
+    const Force& force) const;
+
+  Potential_Evaluator& get_potential_evaluator();
+  std::unique_ptr<Potential_Evaluator> potential_evaluator_;
   std::vector<std::unique_ptr<Action>> actions_;
 };

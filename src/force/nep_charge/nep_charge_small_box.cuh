@@ -13,111 +13,18 @@
     along with GPUMD.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+#include "force/nep_charge/bec.cuh"
 #include "model/box.cuh"
 #include "nep_charge.cuh"
 #include "utilities/common.cuh"
+#include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
 #include "utilities/nep_utilities.cuh"
-
-static __device__ void apply_mic_small_box(
-  const Box& box, const NEP_Charge::ExpandedBox& ebox, float& x12, float& y12, float& z12)
-{
-  float sx12 = ebox.h[9] * x12 + ebox.h[10] * y12 + ebox.h[11] * z12;
-  float sy12 = ebox.h[12] * x12 + ebox.h[13] * y12 + ebox.h[14] * z12;
-  float sz12 = ebox.h[15] * x12 + ebox.h[16] * y12 + ebox.h[17] * z12;
-  if (box.pbc_x == 1)
-    sx12 -= nearbyint(sx12);
-  if (box.pbc_y == 1)
-    sy12 -= nearbyint(sy12);
-  if (box.pbc_z == 1)
-    sz12 -= nearbyint(sz12);
-  x12 = ebox.h[0] * sx12 + ebox.h[1] * sy12 + ebox.h[2] * sz12;
-  y12 = ebox.h[3] * sx12 + ebox.h[4] * sy12 + ebox.h[5] * sz12;
-  z12 = ebox.h[6] * sx12 + ebox.h[7] * sy12 + ebox.h[8] * sz12;
-}
-
-static __global__ void find_neighbor_list_small_box(
-  NEP_Charge::ParaMB paramb,
-  const int N,
-  const int N1,
-  const int N2,
-  const Box box,
-  const NEP_Charge::ExpandedBox ebox,
-  const int* g_type,
-  const double* __restrict__ g_x,
-  const double* __restrict__ g_y,
-  const double* __restrict__ g_z,
-  int* g_NN_radial,
-  int* g_NL_radial,
-  int* g_NN_angular,
-  int* g_NL_angular,
-  float* g_x12_radial,
-  float* g_y12_radial,
-  float* g_z12_radial,
-  float* g_x12_angular,
-  float* g_y12_angular,
-  float* g_z12_angular)
-{
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n1 < N2) {
-    float x1 = g_x[n1];
-    float y1 = g_y[n1];
-    float z1 = g_z[n1];
-    int count_radial = 0;
-    int count_angular = 0;
-    for (int n2 = N1; n2 < N2; ++n2) {
-      for (int ia = 0; ia < ebox.num_cells[0]; ++ia) {
-        for (int ib = 0; ib < ebox.num_cells[1]; ++ib) {
-          for (int ic = 0; ic < ebox.num_cells[2]; ++ic) {
-            if (ia == 0 && ib == 0 && ic == 0 && n1 == n2) {
-              continue; // exclude self
-            }
-
-            float delta[3];
-            delta[0] = box.float_h[0] * ia + box.float_h[1] * ib + box.float_h[2] * ic;
-            delta[1] = box.float_h[3] * ia + box.float_h[4] * ib + box.float_h[5] * ic;
-            delta[2] = box.float_h[6] * ia + box.float_h[7] * ib + box.float_h[8] * ic;
-
-            float x12 = g_x[n2] + delta[0] - x1;
-            float y12 = g_y[n2] + delta[1] - y1;
-            float z12 = g_z[n2] + delta[2] - z1;
-
-            apply_mic_small_box(box, ebox, x12, y12, z12);
-
-            float distance_square = float(x12 * x12 + y12 * y12 + z12 * z12);
-
-            float rc_radial = paramb.rc_radial;
-            float rc_angular = paramb.rc_angular;
-
-            if (distance_square < rc_radial * rc_radial) {
-              g_NL_radial[count_radial * N + n1] = n2;
-              g_x12_radial[count_radial * N + n1] = x12;
-              g_y12_radial[count_radial * N + n1] = y12;
-              g_z12_radial[count_radial * N + n1] = z12;
-              count_radial++;
-            }
-            if (distance_square < rc_angular * rc_angular) {
-              g_NL_angular[count_angular * N + n1] = n2;
-              g_x12_angular[count_angular * N + n1] = x12;
-              g_y12_angular[count_angular * N + n1] = y12;
-              g_z12_angular[count_angular * N + n1] = z12;
-              count_angular++;
-            }
-          }
-        }
-      }
-    }
-    g_NN_radial[n1] = count_radial;
-    g_NN_angular[n1] = count_angular;
-  }
-}
 
 static __global__ void find_descriptor_small_box(
   NEP_Charge::ParaMB paramb,
   NEP_Charge::ANN annmb,
   const int N,
-  const int N1,
-  const int N2,
   const int* g_NN_radial,
   const int* g_NL_radial,
   const int* g_NN_angular,
@@ -136,8 +43,8 @@ static __global__ void find_descriptor_small_box(
   double* g_virial,
   float* g_sum_fxyz)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n1 < N2) {
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n1 < N) {
     int t1 = g_type[n1];
     float q[MAX_DIM] = {0.0f};
 
@@ -151,7 +58,7 @@ static __global__ void find_descriptor_small_box(
       int t2 = g_type[n2];
       float rc = paramb.rc_radial;
       float rcinv = 1.0f / rc;
-      find_fc(rc, rcinv, d12, fc12);
+      find_fc(rc, rcinv, d12, fc12, paramb.smooth_cutoff);
       float fn12[MAX_NUM_N];
       find_fn(paramb.basis_size_radial, rcinv, d12, fc12, fn12);
       for (int n = 0; n <= paramb.n_max_radial; ++n) {
@@ -177,7 +84,7 @@ static __global__ void find_descriptor_small_box(
         int t2 = g_type[n2];
         float rc = paramb.rc_angular;
         float rcinv = 1.0f / rc;
-        find_fc(rc, rcinv, d12, fc12);
+        find_fc(rc, rcinv, d12, fc12, paramb.smooth_cutoff);
         float fn12[MAX_NUM_N];
         find_fn(paramb.basis_size_angular, rcinv, d12, fc12, fn12);
         float gn12 = 0.0f;
@@ -245,8 +152,6 @@ static __global__ void find_descriptor_small_box(
 static __global__ void find_force_charge_real_space_small_box(
   const int N,
   const NEP_Charge::Charge_Para charge_para,
-  const int N1,
-  const int N2,
   const Box box,
   const int* g_NN,
   const int* g_NL,
@@ -261,8 +166,8 @@ static __global__ void find_force_charge_real_space_small_box(
   double* g_pe,
   float* g_D_real)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n1 < N2) {
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n1 < N) {
     float s_fx = 0.0f;
     float s_fy = 0.0f;
     float s_fz = 0.0f;
@@ -331,8 +236,6 @@ static __global__ void find_force_radial_small_box(
   NEP_Charge::ParaMB paramb,
   NEP_Charge::ANN annmb,
   const int N,
-  const int N1,
-  const int N2,
   const int* g_NN,
   const int* g_NL,
   const int* __restrict__ g_type,
@@ -347,8 +250,8 @@ static __global__ void find_force_radial_small_box(
   double* g_fz,
   double* g_virial)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n1 < N2) {
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n1 < N) {
     int t1 = g_type[n1];
     for (int i1 = 0; i1 < g_NN[n1]; ++i1) {
       int index = i1 * N + n1;
@@ -361,7 +264,7 @@ static __global__ void find_force_radial_small_box(
       float fc12, fcp12;
       float rc = paramb.rc_radial;
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb.smooth_cutoff);
       float fn12[MAX_NUM_N];
       float fnp12[MAX_NUM_N];
       find_fn_and_fnp(paramb.basis_size_radial, rcinv, d12, fc12, fcp12, fn12, fnp12);
@@ -403,7 +306,6 @@ static __global__ void find_force_radial_small_box(
       atomicAdd(&g_fx[n2], double(-f12[0]));
       atomicAdd(&g_fy[n2], double(-f12[1]));
       atomicAdd(&g_fz[n2], double(-f12[2]));
-      // save virial
       // xx xy xz    0 3 4
       // yx yy yz    6 1 5
       // zx zy zz    7 8 2
@@ -424,8 +326,6 @@ static __global__ void find_force_angular_small_box(
   NEP_Charge::ParaMB paramb,
   NEP_Charge::ANN annmb,
   const int N,
-  const int N1,
-  const int N2,
   const int* g_NN_angular,
   const int* g_NL_angular,
   const int* __restrict__ g_type,
@@ -441,8 +341,8 @@ static __global__ void find_force_angular_small_box(
   double* g_fz,
   double* g_virial)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n1 < N2) {
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n1 < N) {
 
     float Fp[MAX_DIM_ANGULAR] = {0.0f};
     float sum_fxyz[NUM_OF_ABC * MAX_NUM_N];
@@ -470,7 +370,7 @@ static __global__ void find_force_angular_small_box(
       int t2 = g_type[n2];
       float rc = paramb.rc_angular;
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb.smooth_cutoff);
       float fn12[MAX_NUM_N];
       float fnp12[MAX_NUM_N];
       find_fn_and_fnp(paramb.basis_size_angular, rcinv, d12, fc12, fcp12, fn12, fnp12);
@@ -532,7 +432,6 @@ static __global__ void find_force_angular_small_box(
       atomicAdd(&g_fx[n2], double(-f12[0]));
       atomicAdd(&g_fy[n2], double(-f12[1]));
       atomicAdd(&g_fz[n2], double(-f12[2]));
-      // save virial
       // xx xy xz    0 3 4
       // yx yy yz    6 1 5
       // zx zy zz    7 8 2
@@ -553,8 +452,6 @@ static __global__ void find_bec_radial_small_box(
   const NEP_Charge::ParaMB paramb,
   const NEP_Charge::ANN annmb,
   const int N,
-  const int N1,
-  const int N2,
   const int* g_NN,
   const int* g_NL,
   const int* g_type,
@@ -564,8 +461,8 @@ static __global__ void find_bec_radial_small_box(
   const float* g_charge_derivative,
   float* g_bec)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n1 < N2) {
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n1 < N) {
     int t1 = g_type[n1];
     for (int i1 = 0; i1 < g_NN[n1]; ++i1) {
       int index = i1 * N + n1;
@@ -577,7 +474,7 @@ static __global__ void find_bec_radial_small_box(
       float fc12, fcp12;
       float rc = paramb.rc_radial;
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb.smooth_cutoff);
       float fn12[MAX_NUM_N];
       float fnp12[MAX_NUM_N];
       float f12[3] = {0.0f};
@@ -596,35 +493,7 @@ static __global__ void find_bec_radial_small_box(
         }
       }
 
-      float bec_xx = 0.5f * (r12[0] * f12[0]);
-      float bec_xy = 0.5f * (r12[0] * f12[1]);
-      float bec_xz = 0.5f * (r12[0] * f12[2]);
-      float bec_yx = 0.5f * (r12[1] * f12[0]);
-      float bec_yy = 0.5f * (r12[1] * f12[1]);
-      float bec_yz = 0.5f * (r12[1] * f12[2]);
-      float bec_zx = 0.5f * (r12[2] * f12[0]);
-      float bec_zy = 0.5f * (r12[2] * f12[1]);
-      float bec_zz = 0.5f * (r12[2] * f12[2]);
-
-      atomicAdd(&g_bec[n1], bec_xx);
-      atomicAdd(&g_bec[n1 + N], bec_xy);
-      atomicAdd(&g_bec[n1 + N * 2], bec_xz);
-      atomicAdd(&g_bec[n1 + N * 3], bec_yx);
-      atomicAdd(&g_bec[n1 + N * 4], bec_yy);
-      atomicAdd(&g_bec[n1 + N * 5], bec_yz);
-      atomicAdd(&g_bec[n1 + N * 6], bec_zx);
-      atomicAdd(&g_bec[n1 + N * 7], bec_zy);
-      atomicAdd(&g_bec[n1 + N * 8], bec_zz);
-
-      atomicAdd(&g_bec[n2], -bec_xx);
-      atomicAdd(&g_bec[n2 + N], -bec_xy);
-      atomicAdd(&g_bec[n2 + N * 2], -bec_xz);
-      atomicAdd(&g_bec[n2 + N * 3], -bec_yx);
-      atomicAdd(&g_bec[n2 + N * 4], -bec_yy);
-      atomicAdd(&g_bec[n2 + N * 5], -bec_yz);
-      atomicAdd(&g_bec[n2 + N * 6], -bec_zx);
-      atomicAdd(&g_bec[n2 + N * 7], -bec_zy);
-      atomicAdd(&g_bec[n2 + N * 8], -bec_zz);
+      add_bec_pair(n1, n2, N, r12, f12, g_bec);
     }
   }
 }
@@ -633,8 +502,6 @@ static __global__ void find_bec_angular_small_box(
   NEP_Charge::ParaMB paramb,
   NEP_Charge::ANN annmb,
   const int N,
-  const int N1,
-  const int N2,
   const int* g_NN_angular,
   const int* g_NL_angular,
   const int* g_type,
@@ -645,8 +512,8 @@ static __global__ void find_bec_angular_small_box(
   const float* g_sum_fxyz,
   float* g_bec)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n1 < N2) {
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n1 < N) {
     float Fp[MAX_DIM_ANGULAR] = {0.0f};
     float sum_fxyz[NUM_OF_ABC * MAX_NUM_N];
     for (int d = 0; d < paramb.dim_angular; ++d) {
@@ -670,7 +537,7 @@ static __global__ void find_bec_angular_small_box(
       int t2 = g_type[n2];
       float rc = paramb.rc_angular;
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb.smooth_cutoff);
 
       float fn12[MAX_NUM_N];
       float fnp12[MAX_NUM_N];
@@ -709,35 +576,7 @@ static __global__ void find_bec_angular_small_box(
           f12);
       }
 
-      float bec_xx = 0.5f * (r12[0] * f12[0]);
-      float bec_xy = 0.5f * (r12[0] * f12[1]);
-      float bec_xz = 0.5f * (r12[0] * f12[2]);
-      float bec_yx = 0.5f * (r12[1] * f12[0]);
-      float bec_yy = 0.5f * (r12[1] * f12[1]);
-      float bec_yz = 0.5f * (r12[1] * f12[2]);
-      float bec_zx = 0.5f * (r12[2] * f12[0]);
-      float bec_zy = 0.5f * (r12[2] * f12[1]);
-      float bec_zz = 0.5f * (r12[2] * f12[2]);
-
-      atomicAdd(&g_bec[n1], bec_xx);
-      atomicAdd(&g_bec[n1 + N], bec_xy);
-      atomicAdd(&g_bec[n1 + N * 2], bec_xz);
-      atomicAdd(&g_bec[n1 + N * 3], bec_yx);
-      atomicAdd(&g_bec[n1 + N * 4], bec_yy);
-      atomicAdd(&g_bec[n1 + N * 5], bec_yz);
-      atomicAdd(&g_bec[n1 + N * 6], bec_zx);
-      atomicAdd(&g_bec[n1 + N * 7], bec_zy);
-      atomicAdd(&g_bec[n1 + N * 8], bec_zz);
-
-      atomicAdd(&g_bec[n2], -bec_xx);
-      atomicAdd(&g_bec[n2 + N], -bec_xy);
-      atomicAdd(&g_bec[n2 + N * 2], -bec_xz);
-      atomicAdd(&g_bec[n2 + N * 3], -bec_yx);
-      atomicAdd(&g_bec[n2 + N * 4], -bec_yy);
-      atomicAdd(&g_bec[n2 + N * 5], -bec_yz);
-      atomicAdd(&g_bec[n2 + N * 6], -bec_zx);
-      atomicAdd(&g_bec[n2 + N * 7], -bec_zy);
-      atomicAdd(&g_bec[n2 + N * 8], -bec_zz);
+      add_bec_pair(n1, n2, N, r12, f12, g_bec);
     }
   }
 }
@@ -746,8 +585,6 @@ static __global__ void find_force_ZBL_small_box(
   NEP_Charge::ParaMB paramb,
   const int N,
   const NEP_Charge::ZBL zbl,
-  const int N1,
-  const int N2,
   const int* g_NN,
   const int* g_NL,
   const int* __restrict__ g_type,
@@ -760,8 +597,8 @@ static __global__ void find_force_ZBL_small_box(
   double* g_virial,
   double* g_pe)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n1 < N2) {
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n1 < N) {
     float s_pe = 0.0f;
     int type1 = g_type[n1];
     int zi = zbl.atomic_numbers[type1];
@@ -786,7 +623,7 @@ static __global__ void find_force_ZBL_small_box(
           rc_outer);
         rc_inner = 0.0f;
       }
-      find_f_and_fp_zbl(zizj, a_inv, rc_inner, rc_outer, d12, d12inv, f, fp);
+      find_f_and_fp_zbl(zizj, a_inv, rc_inner, rc_outer, d12, d12inv, f, fp, paramb.smooth_cutoff);
       float f2 = fp * d12inv * 0.5f;
       float f12[3] = {r12[0] * f2, r12[1] * f2, r12[2] * f2};
       atomicAdd(&g_fx[n1], double(f12[0]));

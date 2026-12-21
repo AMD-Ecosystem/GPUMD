@@ -28,47 +28,43 @@ class Dump_Shock_NEMD : public Action
 public:
   Dump_Shock_NEMD(const std::vector<std::string>& tokens);
   void parse(const std::vector<std::string>& tokens);
-  virtual void pre_run(
+  void pre_run(
     const int number_of_steps,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void end_of_step(
+  void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
-    Atom& atom,
-    Force& force);
-
-  virtual void post_run(
     Atom& atom,
     Box& box,
-    Integrate& integrate,
+    GPU_Vector<double>& thermo,
+    Force& force) override;
+
+  void post_run(
     const int number_of_steps,
     const double time_step,
-    const double temperature);
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
 
 private:
   bool dump_ = false;
-  int n;
+  int n_;
   int dump_interval_ = -1;
-  int direction = 0;
-  int bins;
-  double slice_vol = 1;
+  int direction_ = 0;
+  int bins_;
+  double slice_vol_ = 1;
   double bin_size_ = 10.0;
-  FILE *temp_file, *pxx_file, *pyy_file, *pzz_file, *density_file, *com_vx_file;
-  GPU_Vector<double> gpu_temp, gpu_pxx, gpu_pyy, gpu_pzz, gpu_density, gpu_com_vx, gpu_com_vy,
-    gpu_com_vz, gpu_number;
-  std::vector<double> cpu_temp, cpu_pxx, cpu_pyy, cpu_pzz, cpu_density, cpu_com_vx;
+  FILE *temp_file_, *pxx_file_, *pyy_file_, *pzz_file_, *density_file_, *com_vx_file_;
+  GPU_Vector<double> gpu_temp_, gpu_pxx_, gpu_pyy_, gpu_pzz_, gpu_density_, gpu_com_vx_,
+    gpu_com_vy_, gpu_com_vz_, gpu_number_;
+  std::vector<double> cpu_temp_, cpu_pxx_, cpu_pyy_, cpu_pzz_, cpu_density_, cpu_com_vx_;
 };

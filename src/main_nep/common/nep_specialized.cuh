@@ -15,8 +15,6 @@
 
 #pragma once
 #include "utilities/nep_utilities.cuh"
-#include <cmath>
-#include <cuda_runtime.h>
 #include <nep_special_config.cuh>
 
 static __device__ __forceinline__ float get_rc_radial_jit(const int t1, const int t2)
@@ -51,7 +49,7 @@ static __device__ __forceinline__ const float* get_c_jit(const float* parameters
   return parameters + C_OFFSET_JIT;
 }
 
-static __global__ void descriptor_radial_jit(
+extern "C" __global__ void descriptor_radial_jit(
   const int N,
   const int* NN_sum,
   const int* NN,
@@ -83,7 +81,7 @@ static __global__ void descriptor_radial_jit(
     const float rc = get_rc_radial_jit(t1, t2);
     const float rcinv = 1.0f / rc;
     float fc12;
-    find_fc(rc, rcinv, d12, fc12);
+    find_fc(rc, rcinv, d12, fc12, SMOOTH_CUTOFF_JIT);
     float fn12[BASIS_SIZE_RADIAL_JIT + 1];
     find_fn(BASIS_SIZE_RADIAL_JIT, rcinv, d12, fc12, fn12);
 
@@ -106,7 +104,7 @@ static __global__ void descriptor_radial_jit(
   }
 }
 
-static __global__ void descriptor_angular_jit(
+extern "C" __global__ void descriptor_angular_jit(
   const int N,
   const int* NN_sum,
   const int* NN,
@@ -142,7 +140,7 @@ static __global__ void descriptor_angular_jit(
       const float rc = get_rc_angular_jit(t1, t2);
       const float rcinv = 1.0f / rc;
       float fc12;
-      find_fc(rc, rcinv, d12, fc12);
+      find_fc(rc, rcinv, d12, fc12, SMOOTH_CUTOFF_JIT);
       float fn12[BASIS_SIZE_ANGULAR_JIT + 1];
       find_fn(BASIS_SIZE_ANGULAR_JIT, rcinv, d12, fc12, fn12);
 
@@ -214,7 +212,7 @@ static __device__ __forceinline__ float effective_fp_jit(
   return value;
 }
 
-static __global__ void force_radial_jit(
+extern "C" __global__ void force_radial_jit(
   const int N,
   const int* NN_sum,
   const int* NN,
@@ -261,7 +259,7 @@ static __global__ void force_radial_jit(
     const float rc = get_rc_radial_jit(t1, t2);
     const float rcinv = 1.0f / rc;
     float fc12, fcp12;
-    find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+    find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, SMOOTH_CUTOFF_JIT);
 
     float fn12[BASIS_SIZE_RADIAL_JIT + 1];
     float fnp12[BASIS_SIZE_RADIAL_JIT + 1];
@@ -336,7 +334,7 @@ static __global__ void force_radial_jit(
 #endif
 }
 
-static __global__ void force_angular_jit(
+extern "C" __global__ void force_angular_jit(
   const int N,
   const int* NN_sum,
   const int* NN,
@@ -400,7 +398,7 @@ static __global__ void force_angular_jit(
     const float rc = get_rc_angular_jit(t1, t2);
     const float rcinv = 1.0f / rc;
     float fc12, fcp12;
-    find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+    find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, SMOOTH_CUTOFF_JIT);
 
     float fn12[BASIS_SIZE_ANGULAR_JIT + 1];
     float fnp12[BASIS_SIZE_ANGULAR_JIT + 1];
@@ -478,137 +476,4 @@ static __global__ void force_angular_jit(
   virial[n1 + 3 * N] += sxy;
   virial[n1 + 4 * N] += syz;
   virial[n1 + 5 * N] += szx;
-}
-
-extern "C" int nep_train_launch_descriptor_radial(
-  int N,
-  const int* NN_sum,
-  const int* NN,
-  const int* NL,
-  const int* type,
-  const float* x12,
-  const float* y12,
-  const float* z12,
-  const float* parameters,
-  float* descriptors)
-{
-  const int block_size = 32;
-  const int grid_size = (N - 1) / block_size + 1;
-  descriptor_radial_jit<<<grid_size, block_size>>>(
-    N, NN_sum, NN, NL, type, x12, y12, z12, parameters, descriptors);
-  return static_cast<int>(cudaGetLastError());
-}
-
-extern "C" int nep_train_launch_descriptor_angular(
-  int N,
-  const int* NN_sum,
-  const int* NN,
-  const int* NL,
-  const int* type,
-  const float* x12,
-  const float* y12,
-  const float* z12,
-  const float* parameters,
-  float* descriptors,
-  float* sum_fxyz)
-{
-  const int block_size = 32;
-  const int grid_size = (N - 1) / block_size + 1;
-  descriptor_angular_jit<<<grid_size, block_size>>>(
-    N, NN_sum, NN, NL, type, x12, y12, z12, parameters, descriptors, sum_fxyz);
-  return static_cast<int>(cudaGetLastError());
-}
-
-extern "C" int nep_train_launch_force_radial(
-  int N,
-  const int* NN_sum,
-  const int* NN,
-  const int* NL,
-  const int* type,
-  const float* x12,
-  const float* y12,
-  const float* z12,
-  const float* parameters,
-  const float* Fp,
-  const float* charge_derivative,
-  const float* D_real,
-  const float* C6_derivative,
-  const float* D_C6,
-  int is_dipole,
-  float* fx,
-  float* fy,
-  float* fz,
-  float* virial)
-{
-  const int block_size = 32;
-  const int grid_size = (N - 1) / block_size + 1;
-  force_radial_jit<<<grid_size, block_size>>>(
-    N,
-    NN_sum,
-    NN,
-    NL,
-    type,
-    x12,
-    y12,
-    z12,
-    parameters,
-    Fp,
-    charge_derivative,
-    D_real,
-    C6_derivative,
-    D_C6,
-    is_dipole,
-    fx,
-    fy,
-    fz,
-    virial);
-  return static_cast<int>(cudaGetLastError());
-}
-
-extern "C" int nep_train_launch_force_angular(
-  int N,
-  const int* NN_sum,
-  const int* NN,
-  const int* NL,
-  const int* type,
-  const float* x12,
-  const float* y12,
-  const float* z12,
-  const float* parameters,
-  const float* Fp,
-  const float* charge_derivative,
-  const float* D_real,
-  const float* C6_derivative,
-  const float* D_C6,
-  const float* sum_fxyz,
-  int is_dipole,
-  float* fx,
-  float* fy,
-  float* fz,
-  float* virial)
-{
-  const int block_size = 32;
-  const int grid_size = (N - 1) / block_size + 1;
-  force_angular_jit<<<grid_size, block_size>>>(
-    N,
-    NN_sum,
-    NN,
-    NL,
-    type,
-    x12,
-    y12,
-    z12,
-    parameters,
-    Fp,
-    charge_derivative,
-    D_real,
-    C6_derivative,
-    D_C6,
-    sum_fxyz,
-    is_dipole,
-    fx,
-    fy,
-    fz,
-    virial);
-  return static_cast<int>(cudaGetLastError());
 }

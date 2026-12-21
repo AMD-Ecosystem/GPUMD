@@ -34,21 +34,19 @@ NEP_Charge_Replica::NEP_Charge_Replica(
   if (stream == nullptr)
     PRINT_INPUT_ERROR("Replica qNEP evaluation requires an explicit GPU stream.\n");
   stream_ = stream;
-  ewald.set_stream(stream);
-  pppm.set_stream(stream);
-  neighbor_.initialize(rc, num_atoms, paramb.MN_radial);
-  N1 = 0;
-  N2 = num_atoms;
+  ewald_.set_stream(stream);
+  pppm_.set_stream(stream);
+  neighbor_.initialize(rc, num_atoms, paramb_.MN_radial);
 }
 
 void NEP_Charge_Replica::update_candidate_neighbors(
+  const int N,
   Box& box,
-  const GPU_Vector<int>& type,
   const GPU_Vector<double>& position_per_atom,
   const int*& NN,
   const int*& NL)
 {
-  neighbor_.update(rc, box, type.size(), position_per_atom.data(), stream_);
+  neighbor_.update(rc, box, N, position_per_atom.data(), stream_);
   NN = neighbor_.NN.data();
   NL = neighbor_.NL.data();
 }

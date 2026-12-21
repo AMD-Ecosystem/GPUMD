@@ -26,108 +26,118 @@ Major contributors:
 ------------------------------------------------------------------------------*/
 
 #include "adp.cuh"
-#include "force/neighbor.cuh"
 #include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
-#include <algorithm>
-#include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <fstream>
-#include <sstream>
+#include <string>
 #include <vector>
 
 #define BLOCK_SIZE_FORCE 128
-constexpr int ADP_MAX_NEIGHBORS = 400;
 
-__host__ __device__ __forceinline__ static int get_pair_index(int type1, int type2);
+static void read_spline(
+  std::istream& input, const char* filename, int n, double dx, std::vector<double4>& table)
+{
+  std::vector<double> y;
+  for (int i = 0; i < n; ++i) {
+    double value;
+    if (!(input >> value) || !std::isfinite(value)) {
+      PRINT_INPUT_ERROR(
+        ("Invalid ADP spline value at point " + std::to_string(i + 1) + " in " + filename).c_str());
+    }
+    y.push_back(value);
+  }
+
+  std::vector<double> s(n);
+  s[0] = y[1] - y[0];
+  if (n >= 3)
+    s[1] = 0.5 * (y[2] - y[0]);
+  for (int i = 2; i <= n - 3; ++i) {
+    s[i] = ((y[i - 2] - y[i + 2]) + 8.0 * (y[i + 1] - y[i - 1])) / 12.0;
+  }
+  if (n >= 3)
+    s[n - 2] = 0.5 * (y[n - 1] - y[n - 3]);
+  s[n - 1] = y[n - 1] - y[n - 2];
+
+  for (int m = 0; m < n - 1; ++m) {
+    const double dy = y[m + 1] - y[m];
+    const double c4 = 3.0 * dy - 2.0 * s[m] - s[m + 1];
+    const double c3 = s[m] + s[m + 1] - 2.0 * dy;
+    table.push_back(make_double4(y[m], s[m] / dx, c4 / (dx * dx), c3 / (dx * dx * dx)));
+  }
+  table.push_back(make_double4(y[n - 1], 0.0, 0.0, 0.0));
+}
+
+static void upload_spline(GPU_Vector<double4>& device, const std::vector<double4>& host)
+{
+  device.resize(host.size());
+  device.copy_from_host(host.data());
+}
 
 ADP::ADP(const char* file_potential, const int number_of_atoms)
 {
   initialize(file_potential, number_of_atoms);
 }
 
-ADP::~ADP(void) {}
+ADP::~ADP() = default;
 
-void ADP::initialize(const char* file_potential, const int number_of_atoms)
+void ADP::initialize(const char* filename, const int number_of_atoms)
 {
-  read_adp_file(file_potential);
-
-  setup_spline();
-
-  adp_data.inv_drho = (adp_data.drho != 0.0) ? 1.0 / adp_data.drho : 0.0;
-  adp_data.inv_dr = (adp_data.dr != 0.0) ? 1.0 / adp_data.dr : 0.0;
-
-  const int pair_table_size = adp_data.Nelements * adp_data.Nelements;
-  if (pair_table_size > 0) {
-    std::vector<int> pair_index_map(pair_table_size, 0);
-    for (int i = 0; i < adp_data.Nelements; ++i) {
-      for (int j = 0; j < adp_data.Nelements; ++j) {
-        pair_index_map[i * adp_data.Nelements + j] = get_pair_index(i, j);
-      }
-    }
-    adp_data.pair_index_map_g.resize(pair_table_size);
-    adp_data.pair_index_map_g.copy_from_host(pair_index_map.data());
+  std::ifstream input(filename);
+  if (!input) {
+    PRINT_INPUT_ERROR((std::string("Cannot open ADP potential file ") + filename).c_str());
   }
 
+  const auto header = get_tokens(input);
+  std::string line;
+  std::getline(input, line);
+  std::getline(input, line);
+
+  int elements;
+  if (!(input >> elements) || elements < 1 || header.size() != static_cast<size_t>(elements) + 2) {
+    PRINT_INPUT_ERROR((std::string("Incorrect number of ADP elements in ") + filename).c_str());
+  }
+  printf("Use %d-element ADP potential with element(s): ", elements);
+  for (int i = 0; i < elements; ++i) {
+    std::string symbol;
+    if (!(input >> symbol)) {
+      PRINT_INPUT_ERROR((std::string("Missing ADP element in ") + filename).c_str());
+    }
+    printf("%s ", symbol.c_str());
+  }
+  printf("\n");
+
+  const long long num_pairs = elements * (elements + 1LL) / 2;
+  if (
+    !(input >> nrho_ >> drho_ >> nr_ >> dr_ >> rc) || nrho_ < 2 || nr_ < 2 || drho_ <= 0.0 ||
+    dr_ <= 0.0 || rc <= 0.0 || elements > INT_MAX / nrho_ || num_pairs > INT_MAX / nr_) {
+    PRINT_INPUT_ERROR((std::string("Invalid ADP potential grid in ") + filename).c_str());
+  }
+
+  std::vector<double4> F_rho, rho_r, phi_r, u_r, w_r;
+  for (int i = 0; i < elements; ++i) {
+    std::string field;
+    for (int j = 0; j < 4; ++j) {
+      if (!(input >> field)) {
+        PRINT_INPUT_ERROR((std::string("Missing ADP element data in ") + filename).c_str());
+      }
+    }
+    read_spline(input, filename, nrho_, drho_, F_rho);
+    read_spline(input, filename, nr_, dr_, rho_r);
+  }
+  for (auto* table : {&phi_r, &u_r, &w_r}) {
+    for (int i = 0; i < num_pairs; ++i)
+      read_spline(input, filename, nr_, dr_, *table);
+  }
+
+  upload_spline(data_.F_rho, F_rho);
+  upload_spline(data_.rho_r, rho_r);
+  upload_spline(data_.phi_r, phi_r);
+  upload_spline(data_.u_r, u_r);
+  upload_spline(data_.w_r, w_r);
   ensure_capacity(number_of_atoms);
-
-  // Copy spline coefficients to GPU
-  int total_rho_points = adp_data.Nelements * adp_data.nrho;
-  int total_r_points = adp_data.Nelements * adp_data.nr;
-  int total_pair_points = adp_data.Nelements * (adp_data.Nelements + 1) / 2 * adp_data.nr;
-
-  adp_data.F_rho_a_g.resize(total_rho_points);
-  adp_data.F_rho_b_g.resize(total_rho_points);
-  adp_data.F_rho_c_g.resize(total_rho_points);
-  adp_data.F_rho_d_g.resize(total_rho_points);
-
-  adp_data.rho_r_a_g.resize(total_r_points);
-  adp_data.rho_r_b_g.resize(total_r_points);
-  adp_data.rho_r_c_g.resize(total_r_points);
-  adp_data.rho_r_d_g.resize(total_r_points);
-
-  adp_data.phi_r_a_g.resize(total_pair_points);
-  adp_data.phi_r_b_g.resize(total_pair_points);
-  adp_data.phi_r_c_g.resize(total_pair_points);
-  adp_data.phi_r_d_g.resize(total_pair_points);
-
-  adp_data.u_r_a_g.resize(total_pair_points);
-  adp_data.u_r_b_g.resize(total_pair_points);
-  adp_data.u_r_c_g.resize(total_pair_points);
-  adp_data.u_r_d_g.resize(total_pair_points);
-
-  adp_data.w_r_a_g.resize(total_pair_points);
-  adp_data.w_r_b_g.resize(total_pair_points);
-  adp_data.w_r_c_g.resize(total_pair_points);
-  adp_data.w_r_d_g.resize(total_pair_points);
-
-  // Copy spline data to GPU
-  adp_data.F_rho_a_g.copy_from_host(adp_data.F_rho_a.data());
-  adp_data.F_rho_b_g.copy_from_host(adp_data.F_rho_b.data());
-  adp_data.F_rho_c_g.copy_from_host(adp_data.F_rho_c.data());
-  adp_data.F_rho_d_g.copy_from_host(adp_data.F_rho_d.data());
-
-  adp_data.rho_r_a_g.copy_from_host(adp_data.rho_r_a.data());
-  adp_data.rho_r_b_g.copy_from_host(adp_data.rho_r_b.data());
-  adp_data.rho_r_c_g.copy_from_host(adp_data.rho_r_c.data());
-  adp_data.rho_r_d_g.copy_from_host(adp_data.rho_r_d.data());
-
-  adp_data.phi_r_a_g.copy_from_host(adp_data.phi_r_a.data());
-  adp_data.phi_r_b_g.copy_from_host(adp_data.phi_r_b.data());
-  adp_data.phi_r_c_g.copy_from_host(adp_data.phi_r_c.data());
-  adp_data.phi_r_d_g.copy_from_host(adp_data.phi_r_d.data());
-
-  adp_data.u_r_a_g.copy_from_host(adp_data.u_r_a.data());
-  adp_data.u_r_b_g.copy_from_host(adp_data.u_r_b.data());
-  adp_data.u_r_c_g.copy_from_host(adp_data.u_r_c.data());
-  adp_data.u_r_d_g.copy_from_host(adp_data.u_r_d.data());
-
-  adp_data.w_r_a_g.copy_from_host(adp_data.w_r_a.data());
-  adp_data.w_r_b_g.copy_from_host(adp_data.w_r_b.data());
-  adp_data.w_r_c_g.copy_from_host(adp_data.w_r_c.data());
-  adp_data.w_r_d_g.copy_from_host(adp_data.w_r_d.data());
 }
 
 void ADP::ensure_capacity(int number_of_atoms)
@@ -136,314 +146,42 @@ void ADP::ensure_capacity(int number_of_atoms)
     return;
   }
 
-  auto ensure_int_capacity = [](GPU_Vector<int>& vec, int required) {
-    if (vec.size() < required) {
-      vec.resize(required);
-    }
-  };
-
-  auto ensure_double_capacity = [](GPU_Vector<double>& vec, int required) {
-    if (vec.size() < required) {
-      vec.resize(required);
-    }
-  };
-
-  ensure_int_capacity(adp_data.NN, number_of_atoms);
-  ensure_int_capacity(adp_data.cell_count, number_of_atoms);
-  ensure_int_capacity(adp_data.cell_count_sum, number_of_atoms);
-  ensure_int_capacity(adp_data.cell_contents, number_of_atoms);
-
-  const int neighbor_capacity = number_of_atoms * ADP_MAX_NEIGHBORS;
-  if (adp_data.NL.size() < neighbor_capacity) {
-    adp_data.NL.resize(neighbor_capacity);
-  }
-
-  ensure_double_capacity(adp_data.Fp, number_of_atoms);
-  ensure_double_capacity(adp_data.mu, number_of_atoms * 3);
-  ensure_double_capacity(adp_data.lambda, number_of_atoms * 6);
-}
-
-void ADP::read_adp_file(const char* file_potential)
-{
-  std::ifstream input_file(file_potential);
-  if (!input_file.is_open()) {
-    printf("Error: Cannot open ADP potential file: %s\n", file_potential);
-    PRINT_INPUT_ERROR("Cannot open ADP potential file.");
-  }
-
-  std::vector<std::string> lines;
-  std::string line;
-  while (std::getline(input_file, line)) {
-    lines.push_back(line);
-  }
-  input_file.close();
-
-  // Parse all data words starting from line 4 (lines 1-3 are comments)
-  std::vector<std::string> data_words;
-  for (size_t i = 3; i < lines.size(); ++i) {
-    std::istringstream iss(lines[i]);
-    std::string word;
-    while (iss >> word) {
-      data_words.push_back(word);
-    }
-  }
-
-  // Line 4: Nelements Element1 Element2 ... ElementN
-  size_t index = 0;
-  adp_data.Nelements = std::stoi(data_words[index++]);
-  adp_data.elements_list.assign(
-    data_words.begin() + index, data_words.begin() + index + adp_data.Nelements);
-  index += adp_data.Nelements;
-
-  // Line 5: Nrho, drho, Nr, dr, cutoff
-  adp_data.nrho = std::stoi(data_words[index++]);
-  adp_data.drho = std::stod(data_words[index++]);
-  adp_data.nr = std::stoi(data_words[index++]);
-  adp_data.dr = std::stod(data_words[index++]);
-  adp_data.rc = std::stod(data_words[index++]);
-
-  printf("Use %d-element ADP potential with element(s): ", adp_data.Nelements);
-  for (int i = 0; i < adp_data.Nelements; ++i) {
-    printf("%s ", adp_data.elements_list[i].c_str());
-  }
-  printf("\n");
-
-  adp_data.F_rho.resize(adp_data.Nelements * adp_data.nrho);
-  adp_data.rho_r.resize(adp_data.Nelements * adp_data.nr);
-
-  // Read element-specific data
-  for (int element = 0; element < adp_data.Nelements; element++) {
-    // Skip: atomic number, mass, lattice constant, lattice type
-    index += 4;
-
-    // Read embedding function F(rho) for this element
-    int base_rho = element * adp_data.nrho;
-    for (int i = 0; i < adp_data.nrho; i++) {
-      adp_data.F_rho[base_rho + i] = std::stod(data_words[index++]);
-    }
-
-    // Read density function rho(r) for this element
-    int base_r = element * adp_data.nr;
-    for (int i = 0; i < adp_data.nr; i++) {
-      adp_data.rho_r[base_r + i] = std::stod(data_words[index++]);
-    }
-  }
-
-  // Read pairwise interactions phi(r), u(r), w(r)
-  int num_pairs = adp_data.Nelements * (adp_data.Nelements + 1) / 2;
-  adp_data.phi_r.resize(num_pairs * adp_data.nr);
-  adp_data.u_r.resize(num_pairs * adp_data.nr);
-  adp_data.w_r.resize(num_pairs * adp_data.nr);
-
-  int pair_index = 0;
-  for (int i = 0; i < adp_data.Nelements; i++) {
-    for (int j = 0; j <= i; j++) {
-      int base_pair = pair_index * adp_data.nr;
-
-      // Read phi(r) - pair potential (multiplied by r)
-      for (int k = 0; k < adp_data.nr; k++) {
-        adp_data.phi_r[base_pair + k] = std::stod(data_words[index++]);
-      }
-
-      pair_index++;
-    }
-  }
-
-  // Read u(r) functions
-  pair_index = 0;
-  for (int i = 0; i < adp_data.Nelements; i++) {
-    for (int j = 0; j <= i; j++) {
-      int base_pair = pair_index * adp_data.nr;
-
-      for (int k = 0; k < adp_data.nr; k++) {
-        adp_data.u_r[base_pair + k] = std::stod(data_words[index++]);
-      }
-
-      pair_index++;
-    }
-  }
-
-  // Read w(r) functions
-  pair_index = 0;
-  for (int i = 0; i < adp_data.Nelements; i++) {
-    for (int j = 0; j <= i; j++) {
-      int base_pair = pair_index * adp_data.nr;
-
-      for (int k = 0; k < adp_data.nr; k++) {
-        adp_data.w_r[base_pair + k] = std::stod(data_words[index++]);
-      }
-
-      pair_index++;
-    }
+  neighbor_manager_.initialize_auto(rc, number_of_atoms);
+  const size_t n = number_of_atoms;
+  if (data_.NN.size() < n) {
+    data_.NN.resize(n);
+    data_.Fp.resize(n);
+    data_.mu.resize(3 * n);
+    data_.lambda.resize(6 * n);
   }
 }
 
-void ADP::setup_spline()
+static __device__ __forceinline__ void
+interpolate(const double4* table, int index, double x_frac, double dx, double& y, double& yp)
 {
-  const int total_rho_points = adp_data.Nelements * adp_data.nrho;
-  adp_data.F_rho_a.resize(total_rho_points);
-  adp_data.F_rho_b.resize(total_rho_points);
-  adp_data.F_rho_c.resize(total_rho_points);
-  adp_data.F_rho_d.resize(total_rho_points);
-
-  const int total_r_points = adp_data.Nelements * adp_data.nr;
-  adp_data.rho_r_a.resize(total_r_points);
-  adp_data.rho_r_b.resize(total_r_points);
-  adp_data.rho_r_c.resize(total_r_points);
-  adp_data.rho_r_d.resize(total_r_points);
-
-  const int total_pair_points = adp_data.Nelements * (adp_data.Nelements + 1) / 2 * adp_data.nr;
-  adp_data.phi_r_a.resize(total_pair_points);
-  adp_data.phi_r_b.resize(total_pair_points);
-  adp_data.phi_r_c.resize(total_pair_points);
-  adp_data.phi_r_d.resize(total_pair_points);
-
-  adp_data.u_r_a.resize(total_pair_points);
-  adp_data.u_r_b.resize(total_pair_points);
-  adp_data.u_r_c.resize(total_pair_points);
-  adp_data.u_r_d.resize(total_pair_points);
-
-  adp_data.w_r_a.resize(total_pair_points);
-  adp_data.w_r_b.resize(total_pair_points);
-  adp_data.w_r_c.resize(total_pair_points);
-  adp_data.w_r_d.resize(total_pair_points);
-
-  calculate_spline(
-    adp_data.F_rho.data(),
-    adp_data.drho,
-    adp_data.F_rho_a.data(),
-    adp_data.F_rho_b.data(),
-    adp_data.F_rho_c.data(),
-    adp_data.F_rho_d.data(),
-    adp_data.Nelements,
-    adp_data.nrho);
-  calculate_spline(
-    adp_data.rho_r.data(),
-    adp_data.dr,
-    adp_data.rho_r_a.data(),
-    adp_data.rho_r_b.data(),
-    adp_data.rho_r_c.data(),
-    adp_data.rho_r_d.data(),
-    adp_data.Nelements,
-    adp_data.nr);
-  calculate_spline(
-    adp_data.phi_r.data(),
-    adp_data.dr,
-    adp_data.phi_r_a.data(),
-    adp_data.phi_r_b.data(),
-    adp_data.phi_r_c.data(),
-    adp_data.phi_r_d.data(),
-    adp_data.Nelements * (adp_data.Nelements + 1) / 2,
-    adp_data.nr);
-  calculate_spline(
-    adp_data.u_r.data(),
-    adp_data.dr,
-    adp_data.u_r_a.data(),
-    adp_data.u_r_b.data(),
-    adp_data.u_r_c.data(),
-    adp_data.u_r_d.data(),
-    adp_data.Nelements * (adp_data.Nelements + 1) / 2,
-    adp_data.nr);
-  calculate_spline(
-    adp_data.w_r.data(),
-    adp_data.dr,
-    adp_data.w_r_a.data(),
-    adp_data.w_r_b.data(),
-    adp_data.w_r_c.data(),
-    adp_data.w_r_d.data(),
-    adp_data.Nelements * (adp_data.Nelements + 1) / 2,
-    adp_data.nr);
-}
-
-__device__ __forceinline__ static void interpolate(
-  const double* __restrict__ a,
-  const double* __restrict__ b,
-  const double* __restrict__ c,
-  const double* __restrict__ d,
-  const int index,
-  const double x_frac,
-  const double dx,
-  double& y,
-  double& yp)
-{
+  const double4 c = table[index];
   const double t = x_frac * dx;
-  y = a[index] + t * (b[index] + t * (c[index] + t * d[index]));
-  yp = b[index] + t * (2.0 * c[index] + 3.0 * t * d[index]);
+  y = c.x + t * (c.y + t * (c.z + t * c.w));
+  yp = c.y + t * (2.0 * c.z + 3.0 * t * c.w);
 }
 
-__device__ __forceinline__ static double interpolate_value(
-  const double* __restrict__ a,
-  const double* __restrict__ b,
-  const double* __restrict__ c,
-  const double* __restrict__ d,
-  const int index,
-  const double t)
+static __device__ __forceinline__ double
+interpolate_value(const double4* table, int index, double t)
 {
-  return a[index] + t * (b[index] + t * (c[index] + t * d[index]));
+  const double4 c = table[index];
+  return c.x + t * (c.y + t * (c.z + t * c.w));
 }
 
-void ADP::calculate_spline(
-  const double* y,
-  double dx,
-  double* a,
-  double* b,
-  double* c,
-  double* d,
-  int n_functions,
-  int n_points)
+static __device__ __forceinline__ int get_pair_index(int type1, int type2)
 {
-  for (int func = 0; func < n_functions; ++func) {
-    int off = func * n_points;
-    const double* yf = y + off;
-    double* af = a + off;
-    double* bf = b + off;
-    double* cf = c + off;
-    double* df = d + off;
-
-    std::vector<double> s(n_points, 0.0);
-    if (n_points >= 2)
-      s[0] = yf[1] - yf[0];
-    if (n_points >= 3)
-      s[1] = 0.5 * (yf[2] - yf[0]);
-    for (int i = 2; i <= n_points - 3; ++i) {
-      s[i] = ((yf[i - 2] - yf[i + 2]) + 8.0 * (yf[i + 1] - yf[i - 1])) / 12.0;
-    }
-    if (n_points >= 3)
-      s[n_points - 2] = 0.5 * (yf[n_points - 1] - yf[n_points - 3]);
-    if (n_points >= 2)
-      s[n_points - 1] = yf[n_points - 1] - yf[n_points - 2];
-
-    for (int m = 0; m < n_points - 1; ++m) {
-      double dy = yf[m + 1] - yf[m];
-      double c4 = 3.0 * dy - 2.0 * s[m] - s[m + 1];
-      double c3 = s[m] + s[m + 1] - 2.0 * dy;
-      af[m] = yf[m];
-      bf[m] = s[m] / dx;
-      cf[m] = c4 / (dx * dx);
-      df[m] = c3 / (dx * dx * dx);
-    }
-    af[n_points - 1] = yf[n_points - 1];
-    bf[n_points - 1] = 0.0;
-    cf[n_points - 1] = 0.0;
-    df[n_points - 1] = 0.0;
-  }
-}
-
-// Get pair index for element types (0-based) consistent with reading order (i loop outer, j<=i)
-__host__ __device__ __forceinline__ static int get_pair_index(int type1, int type2)
-{
-  int a = (type1 >= type2) ? type1 : type2; // ensure a >= b
-  int b = (type1 >= type2) ? type2 : type1;
-  // sequence: (0,0)=0; (1,0)=1,(1,1)=2; (2,0)=3,(2,1)=4,(2,2)=5; index = a*(a+1)/2 + b
+  const int a = type1 >= type2 ? type1 : type2;
+  const int b = type1 >= type2 ? type2 : type1;
   return a * (a + 1) / 2 + b;
 }
 
 // Calculate density and dipole/quadruple terms
 static __global__ void find_force_adp_step1(
   const int N,
-  const int N1,
-  const int N2,
-  const int Nelements,
   const int nrho,
   const double drho,
   const double inv_drho,
@@ -454,37 +192,27 @@ static __global__ void find_force_adp_step1(
   const Box box,
   const int* __restrict__ g_NN,
   const int* __restrict__ g_NL,
+  int* __restrict__ g_NN_local,
+  int* __restrict__ g_NL_local,
   const int* __restrict__ g_type,
-  const int* __restrict__ pair_index_map,
   const double* __restrict__ g_x,
   const double* __restrict__ g_y,
   const double* __restrict__ g_z,
-  const double* __restrict__ F_rho_a,
-  const double* __restrict__ F_rho_b,
-  const double* __restrict__ F_rho_c,
-  const double* __restrict__ F_rho_d,
-  const double* __restrict__ rho_r_a,
-  const double* __restrict__ rho_r_b,
-  const double* __restrict__ rho_r_c,
-  const double* __restrict__ rho_r_d,
-  const double* __restrict__ u_r_a,
-  const double* __restrict__ u_r_b,
-  const double* __restrict__ u_r_c,
-  const double* __restrict__ u_r_d,
-  const double* __restrict__ w_r_a,
-  const double* __restrict__ w_r_b,
-  const double* __restrict__ w_r_c,
-  const double* __restrict__ w_r_d,
+  const double4* __restrict__ F_rho,
+  const double4* __restrict__ rho_r,
+  const double4* __restrict__ u_r,
+  const double4* __restrict__ w_r,
   double* __restrict__ g_Fp,
   double* __restrict__ g_mu,
   double* __restrict__ g_lambda,
   double* __restrict__ g_pe)
 {
-  const int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n1 >= N2) {
+  const int n1 = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n1 >= N) {
     return;
   }
 
+  const size_t stride = N;
   const int NN = g_NN[n1];
   const int type1 = g_type[n1];
 
@@ -493,8 +221,8 @@ static __global__ void find_force_adp_step1(
   const double z1 = g_z[n1];
 
   const double rc2 = rc * rc;
-  const int* pair_row = pair_index_map + type1 * Nelements;
 
+  int count = 0;
   double rho = 0.0;
   double mu_x = 0.0;
   double mu_y = 0.0;
@@ -507,8 +235,7 @@ static __global__ void find_force_adp_step1(
   double lambda_yz = 0.0;
 
   for (int i1 = 0; i1 < NN; ++i1) {
-    const int idx = i1 * N + n1;
-    const int n2 = g_NL[idx];
+    const int n2 = g_NL[i1 * stride + n1];
     const int type2 = g_type[n2];
     const double x2 = g_x[n2];
     const double y2 = g_y[n2];
@@ -525,6 +252,7 @@ static __global__ void find_force_adp_step1(
       continue;
     }
 
+    g_NL_local[count++ * stride + n1] = n2;
     const double inv_r = rsqrt(d2);
     const double d12 = d2 * inv_r;
     const double pp = d12 * inv_dr + 1.0;
@@ -535,11 +263,11 @@ static __global__ void find_force_adp_step1(
     const double interp_t = frac * dr;
 
     const int rho_offset = type2 * nr + ir;
-    const int pair_offset = pair_row[type2] * nr + ir;
+    const int pair_offset = get_pair_index(type1, type2) * nr + ir;
 
-    rho += interpolate_value(rho_r_a, rho_r_b, rho_r_c, rho_r_d, rho_offset, interp_t);
-    const double u_val = interpolate_value(u_r_a, u_r_b, u_r_c, u_r_d, pair_offset, interp_t);
-    const double w_val = interpolate_value(w_r_a, w_r_b, w_r_c, w_r_d, pair_offset, interp_t);
+    rho += interpolate_value(rho_r, rho_offset, interp_t);
+    const double u_val = interpolate_value(u_r, pair_offset, interp_t);
+    const double w_val = interpolate_value(w_r, pair_offset, interp_t);
 
     mu_x += u_val * delx;
     mu_y += u_val * dely;
@@ -556,6 +284,8 @@ static __global__ void find_force_adp_step1(
     lambda_yz += w_val * dely * delz;
   }
 
+  g_NN_local[n1] = count;
+
   const int F_base = type1 * nrho;
   const double pp = rho * inv_drho + 1.0;
   int m = static_cast<int>(pp);
@@ -565,7 +295,11 @@ static __global__ void find_force_adp_step1(
 
   double F = 0.0;
   double Fp = 0.0;
-  interpolate(F_rho_a, F_rho_b, F_rho_c, F_rho_d, F_base + irho, frac, drho, F, Fp);
+  interpolate(F_rho, F_base + irho, frac, drho, F, Fp);
+  const double rho_max = (nrho - 1) * drho;
+  if (rho > rho_max) {
+    F += Fp * (rho - rho_max);
+  }
 
   const double mu_squared = mu_x * mu_x + mu_y * mu_y + mu_z * mu_z;
   const double lambda_diagonal =
@@ -580,65 +314,49 @@ static __global__ void find_force_adp_step1(
   g_Fp[n1] = Fp;
 
   g_mu[n1] = mu_x;
-  g_mu[n1 + N] = mu_y;
-  g_mu[n1 + 2 * N] = mu_z;
+  g_mu[n1 + stride] = mu_y;
+  g_mu[n1 + 2 * stride] = mu_z;
 
   g_lambda[n1] = lambda_xx;
-  g_lambda[n1 + N] = lambda_yy;
-  g_lambda[n1 + 2 * N] = lambda_zz;
-  g_lambda[n1 + 3 * N] = lambda_yz;
-  g_lambda[n1 + 4 * N] = lambda_xz;
-  g_lambda[n1 + 5 * N] = lambda_xy;
+  g_lambda[n1 + stride] = lambda_yy;
+  g_lambda[n1 + 2 * stride] = lambda_zz;
+  g_lambda[n1 + 3 * stride] = lambda_yz;
+  g_lambda[n1 + 4 * stride] = lambda_xz;
+  g_lambda[n1 + 5 * stride] = lambda_xy;
 }
 
 // Calculate forces
 static __global__ void find_force_adp_step2(
   const int N,
-  const int N1,
-  const int N2,
-  const int Nelements,
   const int nr,
   const double dr,
   const double inv_dr,
-  const double rc,
   const Box box,
   const int* __restrict__ g_NN,
   const int* __restrict__ g_NL,
   const int* __restrict__ g_type,
-  const int* __restrict__ pair_index_map,
   const double* __restrict__ g_Fp,
   const double* __restrict__ g_mu,
   const double* __restrict__ g_lambda,
   const double* __restrict__ g_x,
   const double* __restrict__ g_y,
   const double* __restrict__ g_z,
-  const double* __restrict__ rho_r_a,
-  const double* __restrict__ rho_r_b,
-  const double* __restrict__ rho_r_c,
-  const double* __restrict__ rho_r_d,
-  const double* __restrict__ phi_r_a,
-  const double* __restrict__ phi_r_b,
-  const double* __restrict__ phi_r_c,
-  const double* __restrict__ phi_r_d,
-  const double* __restrict__ u_r_a,
-  const double* __restrict__ u_r_b,
-  const double* __restrict__ u_r_c,
-  const double* __restrict__ u_r_d,
-  const double* __restrict__ w_r_a,
-  const double* __restrict__ w_r_b,
-  const double* __restrict__ w_r_c,
-  const double* __restrict__ w_r_d,
+  const double4* __restrict__ rho_r,
+  const double4* __restrict__ phi_r,
+  const double4* __restrict__ u_r,
+  const double4* __restrict__ w_r,
   double* __restrict__ g_fx,
   double* __restrict__ g_fy,
   double* __restrict__ g_fz,
   double* __restrict__ g_virial,
   double* __restrict__ g_pe)
 {
-  const int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n1 >= N2) {
+  const int n1 = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n1 >= N) {
     return;
   }
 
+  const size_t stride = N;
   const int NN = g_NN[n1];
   const int type1 = g_type[n1];
 
@@ -646,18 +364,15 @@ static __global__ void find_force_adp_step2(
   const double y1 = g_y[n1];
   const double z1 = g_z[n1];
 
-  const double rc2 = rc * rc;
-  const int* pair_row = pair_index_map + type1 * Nelements;
-
   const double* mu_x = g_mu;
-  const double* mu_y = g_mu + N;
-  const double* mu_z = g_mu + 2 * N;
+  const double* mu_y = g_mu + stride;
+  const double* mu_z = g_mu + 2 * stride;
   const double* lambda_xx = g_lambda;
-  const double* lambda_yy = g_lambda + N;
-  const double* lambda_zz = g_lambda + 2 * N;
-  const double* lambda_yz = g_lambda + 3 * N;
-  const double* lambda_xz = g_lambda + 4 * N;
-  const double* lambda_xy = g_lambda + 5 * N;
+  const double* lambda_yy = g_lambda + stride;
+  const double* lambda_zz = g_lambda + 2 * stride;
+  const double* lambda_yz = g_lambda + 3 * stride;
+  const double* lambda_xz = g_lambda + 4 * stride;
+  const double* lambda_xy = g_lambda + 5 * stride;
 
   const double mu1_x = mu_x[n1];
   const double mu1_y = mu_y[n1];
@@ -688,8 +403,7 @@ static __global__ void find_force_adp_step2(
   const int rho1_base = type1 * nr;
 
   for (int i1 = 0; i1 < NN; ++i1) {
-    const int idx = i1 * N + n1;
-    const int n2 = g_NL[idx];
+    const int n2 = g_NL[i1 * stride + n1];
     const int type2 = g_type[n2];
     const double x2 = g_x[n2];
     const double y2 = g_y[n2];
@@ -702,10 +416,6 @@ static __global__ void find_force_adp_step2(
     apply_mic(box, delx, dely, delz);
 
     const double d2 = delx * delx + dely * dely + delz * delz;
-    if (d2 >= rc2 || d2 <= 1.0e-24) {
-      continue;
-    }
-
     const double inv_r = rsqrt(d2);
     const double d12 = d2 * inv_r;
     const double pp = d12 * inv_dr + 1.0;
@@ -715,19 +425,16 @@ static __global__ void find_force_adp_step2(
     const int ir = m - 1;
 
     const int rho2_base = type2 * nr;
-    const int pair_offset = pair_row[type2] * nr + ir;
+    const int pair_offset = get_pair_index(type1, type2) * nr + ir;
 
     double rho_unused, rho1_deriv, rho2_deriv;
-    interpolate(
-      rho_r_a, rho_r_b, rho_r_c, rho_r_d, rho2_base + ir, frac, dr, rho_unused, rho1_deriv);
-    interpolate(
-      rho_r_a, rho_r_b, rho_r_c, rho_r_d, rho1_base + ir, frac, dr, rho_unused, rho2_deriv);
+    interpolate(rho_r, rho2_base + ir, frac, dr, rho_unused, rho1_deriv);
+    interpolate(rho_r, rho1_base + ir, frac, dr, rho_unused, rho2_deriv);
 
     double phi_rphi_val, phi_rphi_deriv, u_val, u_deriv, w_val, w_deriv;
-    interpolate(
-      phi_r_a, phi_r_b, phi_r_c, phi_r_d, pair_offset, frac, dr, phi_rphi_val, phi_rphi_deriv);
-    interpolate(u_r_a, u_r_b, u_r_c, u_r_d, pair_offset, frac, dr, u_val, u_deriv);
-    interpolate(w_r_a, w_r_b, w_r_c, w_r_d, pair_offset, frac, dr, w_val, w_deriv);
+    interpolate(phi_r, pair_offset, frac, dr, phi_rphi_val, phi_rphi_deriv);
+    interpolate(u_r, pair_offset, frac, dr, u_val, u_deriv);
+    interpolate(w_r, pair_offset, frac, dr, w_val, w_deriv);
 
     const double phi_val = phi_rphi_val * inv_r;
     const double phi_deriv = phi_rphi_deriv * inv_r - phi_rphi_val * (inv_r * inv_r);
@@ -795,7 +502,7 @@ static __global__ void find_force_adp_step2(
                           2.0 * lambda2_xz * delx * delz + 2.0 * lambda2_yz * dely * delz;
     const double nu2 = lambda2_xx + lambda2_yy + lambda2_zz;
     const double incoming_radial =
-      (-(0.5 * phi_deriv + Fp2 * rho2_deriv) + trmu2 * u_deriv - w_deriv * trlam2) * inv_r +
+      (-fma(0.5, phi_deriv, Fp2 * rho2_deriv) + trmu2 * u_deriv - w_deriv * trlam2) * inv_r +
       (nu2 / 3.0) * w_scale;
     const double incoming_fx =
       incoming_radial * delx + u_val * mu2_x -
@@ -822,138 +529,99 @@ static __global__ void find_force_adp_step2(
   g_fy[n1] += fy;
   g_fz[n1] += fz;
 
-  g_virial[n1 + 0 * N] += s_sxx;
-  g_virial[n1 + 1 * N] += s_syy;
-  g_virial[n1 + 2 * N] += s_szz;
-  g_virial[n1 + 3 * N] += s_sxy;
-  g_virial[n1 + 4 * N] += s_sxz;
-  g_virial[n1 + 5 * N] += s_syz;
-  g_virial[n1 + 6 * N] += s_syx;
-  g_virial[n1 + 7 * N] += s_szx;
-  g_virial[n1 + 8 * N] += s_szy;
+  g_virial[n1 + 0 * stride] += s_sxx;
+  g_virial[n1 + 1 * stride] += s_syy;
+  g_virial[n1 + 2 * stride] += s_szz;
+  g_virial[n1 + 3 * stride] += s_sxy;
+  g_virial[n1 + 4 * stride] += s_sxz;
+  g_virial[n1 + 5 * stride] += s_syz;
+  g_virial[n1 + 6 * stride] += s_syx;
+  g_virial[n1 + 7 * stride] += s_szx;
+  g_virial[n1 + 8 * stride] += s_szy;
   g_pe[n1] += pe;
 }
 
 void ADP::compute(
+  const int number_of_atoms,
   Box& box,
   const GPU_Vector<int>& type,
   const GPU_Vector<double>& position_per_atom,
   GPU_Vector<double>& potential_per_atom,
   GPU_Vector<double>& force_per_atom,
-  GPU_Vector<double>& virial_per_atom)
+  GPU_Vector<double>& virial_per_atom,
+  const std::vector<Group>&,
+  const float)
 {
-  if (box.is_small_box(adp_data.rc)) {
+  if (box.is_small_box(rc + NEIGHBOR_SKIN)) {
     PRINT_INPUT_ERROR("Cannot use small box for ADP.");
   }
 
-  const int number_of_atoms = type.size();
-  ensure_capacity(number_of_atoms);
-  int grid_size = (N2 - N1 - 1) / BLOCK_SIZE_FORCE + 1;
+  const size_t stride = number_of_atoms;
+  if (neighbor_manager_.get_candidate_NN().size() != stride) {
+    ensure_capacity(number_of_atoms);
+  }
+  neighbor_manager_.update(number_of_atoms, box, position_per_atom);
+  const GPU_Vector<int>& NN = neighbor_manager_.get_candidate_NN();
+  const GPU_Vector<int>& NL = neighbor_manager_.get_candidate_NL();
+  if (data_.NL.size() < NL.size()) {
+    data_.NL.resize(NL.size());
+  }
+
+  const int grid_size = (number_of_atoms - 1) / BLOCK_SIZE_FORCE + 1;
   const int* type_ptr = type.data();
-
-  find_neighbor(
-    N1,
-    N2,
-    adp_data.rc,
-    box,
-    type,
-    position_per_atom,
-    cell_scan_,
-    adp_data.cell_count,
-    adp_data.cell_count_sum,
-    adp_data.cell_contents,
-    adp_data.NN,
-    adp_data.NL);
-
-  // Zero only internal accumulators needed for this step; top-level framework already zeroed
-  // force/potential/virial.
-  adp_data.mu.fill(0.0);     // size 3N
-  adp_data.lambda.fill(0.0); // size 6N
-  adp_data.Fp.fill(0.0);     // size N
 
   // Step 1: Calculate density, embedding energy, and angular terms
   find_force_adp_step1<<<grid_size, BLOCK_SIZE_FORCE>>>(
     number_of_atoms,
-    N1,
-    N2,
-    adp_data.Nelements,
-    adp_data.nrho,
-    adp_data.drho,
-    adp_data.inv_drho,
-    adp_data.nr,
-    adp_data.dr,
-    adp_data.inv_dr,
-    adp_data.rc,
+    nrho_,
+    drho_,
+    1.0 / drho_,
+    nr_,
+    dr_,
+    1.0 / dr_,
+    rc,
     box,
-    adp_data.NN.data(),
-    adp_data.NL.data(),
+    NN.data(),
+    NL.data(),
+    data_.NN.data(),
+    data_.NL.data(),
     type_ptr,
-    adp_data.pair_index_map_g.data(),
     position_per_atom.data(),
-    position_per_atom.data() + number_of_atoms,
-    position_per_atom.data() + number_of_atoms * 2,
-    adp_data.F_rho_a_g.data(),
-    adp_data.F_rho_b_g.data(),
-    adp_data.F_rho_c_g.data(),
-    adp_data.F_rho_d_g.data(),
-    adp_data.rho_r_a_g.data(),
-    adp_data.rho_r_b_g.data(),
-    adp_data.rho_r_c_g.data(),
-    adp_data.rho_r_d_g.data(),
-    adp_data.u_r_a_g.data(),
-    adp_data.u_r_b_g.data(),
-    adp_data.u_r_c_g.data(),
-    adp_data.u_r_d_g.data(),
-    adp_data.w_r_a_g.data(),
-    adp_data.w_r_b_g.data(),
-    adp_data.w_r_c_g.data(),
-    adp_data.w_r_d_g.data(),
-    adp_data.Fp.data(),
-    adp_data.mu.data(),
-    adp_data.lambda.data(),
+    position_per_atom.data() + stride,
+    position_per_atom.data() + 2 * stride,
+    data_.F_rho.data(),
+    data_.rho_r.data(),
+    data_.u_r.data(),
+    data_.w_r.data(),
+    data_.Fp.data(),
+    data_.mu.data(),
+    data_.lambda.data(),
     potential_per_atom.data());
   GPU_CHECK_KERNEL
 
   // Step 2: Calculate forces
   find_force_adp_step2<<<grid_size, BLOCK_SIZE_FORCE>>>(
     number_of_atoms,
-    N1,
-    N2,
-    adp_data.Nelements,
-    adp_data.nr,
-    adp_data.dr,
-    adp_data.inv_dr,
-    adp_data.rc,
+    nr_,
+    dr_,
+    1.0 / dr_,
     box,
-    adp_data.NN.data(),
-    adp_data.NL.data(),
+    data_.NN.data(),
+    data_.NL.data(),
     type_ptr,
-    adp_data.pair_index_map_g.data(),
-    adp_data.Fp.data(),
-    adp_data.mu.data(),
-    adp_data.lambda.data(),
+    data_.Fp.data(),
+    data_.mu.data(),
+    data_.lambda.data(),
     position_per_atom.data(),
-    position_per_atom.data() + number_of_atoms,
-    position_per_atom.data() + number_of_atoms * 2,
-    adp_data.rho_r_a_g.data(),
-    adp_data.rho_r_b_g.data(),
-    adp_data.rho_r_c_g.data(),
-    adp_data.rho_r_d_g.data(),
-    adp_data.phi_r_a_g.data(),
-    adp_data.phi_r_b_g.data(),
-    adp_data.phi_r_c_g.data(),
-    adp_data.phi_r_d_g.data(),
-    adp_data.u_r_a_g.data(),
-    adp_data.u_r_b_g.data(),
-    adp_data.u_r_c_g.data(),
-    adp_data.u_r_d_g.data(),
-    adp_data.w_r_a_g.data(),
-    adp_data.w_r_b_g.data(),
-    adp_data.w_r_c_g.data(),
-    adp_data.w_r_d_g.data(),
+    position_per_atom.data() + stride,
+    position_per_atom.data() + 2 * stride,
+    data_.rho_r.data(),
+    data_.phi_r.data(),
+    data_.u_r.data(),
+    data_.w_r.data(),
     force_per_atom.data(),
-    force_per_atom.data() + number_of_atoms,
-    force_per_atom.data() + 2 * number_of_atoms,
+    force_per_atom.data() + stride,
+    force_per_atom.data() + 2 * stride,
     virial_per_atom.data(),
     potential_per_atom.data());
   GPU_CHECK_KERNEL

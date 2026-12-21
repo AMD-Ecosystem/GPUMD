@@ -42,7 +42,7 @@ public:
   GPU_Vector<float> box;          // (expanded) box and inverse box (18 components)
   GPU_Vector<float> box_original; // (original) box (9 components)
   GPU_Vector<int> num_cell;       // number of cells in the expanded box (3 components)
-  GPU_Vector<int> pbc;            // 1 for PPP and 0 for FFF (one value per configuration)
+  GPU_Vector<int> pbc;            // Periodicity bit mask (one value per configuration)
 
   GPU_Vector<int> NN_radial;      // radial neighbor number
   GPU_Vector<int> NN_angular;     // angular neighbor number
@@ -66,7 +66,7 @@ public:
   std::vector<float> force_ref_cpu;     // reference force in CPU
   std::vector<float> weight_cpu;        // configuration weight in CPU
 
-  GPU_Vector<float> type_weight_gpu; // relative force weight for different atom types (GPU)
+  GPU_Vector<float> force_weight_gpu; // force weight for each atom (GPU)
 
   std::vector<double> energy_error_cpu;
   GPU_Vector<double> energy_error_gpu;
@@ -118,7 +118,7 @@ public:
   void prepare(NEP_Parameters& para, Dataset& dataset, int device_id);
 
 private:
-  GPU_Vector<float> rc_radial;
-  GPU_Vector<float> rc_angular;
-  const Dataset* neighbor_dataset = nullptr;
+  GPU_Vector<float> rc_radial_;
+  GPU_Vector<float> rc_angular_;
+  const Dataset* neighbor_dataset_ = nullptr;
 };

@@ -20,6 +20,7 @@ Major contributors:
 
 #include "deposition.cuh"
 #include "integrate/replica/replica.cuh"
+#include "mc/gcmc_driver.cuh"
 #include "run.cuh"
 #include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
@@ -30,10 +31,30 @@ Major contributors:
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <string>
 
 void print_welcome_information();
 
-int main(int argc, char* argv[])
+static void check_velocity_order(const RunInput& run_input)
+{
+  bool initialization_finished = false;
+  for (const auto& line : run_input.lines()) {
+    if (line.tokens.empty()) {
+      continue;
+    }
+    const auto& keyword = line.tokens[0];
+    if (keyword == "ensemble" || keyword == "run") {
+      initialization_finished = true;
+    } else if (keyword == "velocity" && initialization_finished) {
+      const std::string message =
+        "run.in line " + std::to_string(line.line_number) +
+        ": velocity must appear before the first ensemble or run command.";
+      PRINT_INPUT_ERROR(message.c_str());
+    }
+  }
+}
+
+int main()
 {
   print_welcome_information();
   print_compile_information();
@@ -47,9 +68,15 @@ int main(int argc, char* argv[])
   const auto time_begin = std::chrono::high_resolution_clock::now();
 
   RunInput run_input("run.in");
+  const bool multi_replica = has_multi_replica(run_input);
+  if (!multi_replica) {
+    check_velocity_order(run_input);
+  }
   Deposition deposition;
-  if (has_multi_replica(run_input)) {
+  if (multi_replica) {
     run_replica(run_input);
+  } else if (has_gcmc(run_input)) {
+    run_gcmc(run_input);
   } else if (!deposition.has_deposition(run_input)) {
     Run run(run_input);
   } else {

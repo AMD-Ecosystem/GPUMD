@@ -27,13 +27,11 @@ Major contributors:
 #include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
 #include <algorithm>
-#include <cstring>
 
 #define BLOCK_SIZE_FORCE 128
-#define BIG_ILP_CUTOFF_SQUARE 50.0
 
 // there are most 3 intra-layer neighbors for gr and hbn
-#define NNEI 3
+#define NNEI MAX_ILP_NEIGHBOR_CBN
 
 #define LDG(a, n) __ldg(a + n)
 #define EPSILON 1.0e-15
@@ -65,7 +63,7 @@ ILP_TERSOFF::ILP_TERSOFF(FILE* fid_ilp, FILE* fid_tersoff, int num_types, int nu
 {
   // read ILP Tersoff potential parameter
   printf("Use %d-element ILP potential with elements:\n", num_types);
-  ILP_TERSOFF::num_types = num_types;
+  ILP_TERSOFF::num_types_ = num_types;
   if (!(num_types >= 1 && num_types <= MAX_TYPE_ILP_TERSOFF)) {
     PRINT_INPUT_ERROR("Incorrect type number of ILP_TERSOFF parameters.\n");
   }
@@ -79,18 +77,19 @@ ILP_TERSOFF::ILP_TERSOFF(FILE* fid_ilp, FILE* fid_tersoff, int num_types, int nu
 
   // read ILP group method
   PRINT_SCANF_ERROR(
-    fscanf(fid_ilp, "%d", &ilp_group_method), 1, "Reading error for ILP group method.");
-  printf("Use group method %d to identify molecule for ILP.\n", ilp_group_method);
+    fscanf(fid_ilp, "%d", &ilp_group_method_), 1, "Reading error for ILP group method.");
+  printf("Use group method %d to identify molecule for ILP.\n", ilp_group_method_);
 
   // read parameters
   float beta, alpha, delta, epsilon, CC, d, sR;
-  float reff, C6, S, rcut_ilp, rcut_global;
+  float reff, C6, S;
+  double rcut_ilp, rcut_global;
   rc = 0.0;
   for (int n = 0; n < num_types; ++n) {
     for (int m = 0; m < num_types; ++m) {
       int count = fscanf(
         fid_ilp,
-        "%f%f%f%f%f%f%f%f%f%f%f%f",
+        "%f%f%f%f%f%f%f%f%f%f%lf%lf",
         &beta,
         &alpha,
         &delta,
@@ -105,87 +104,44 @@ ILP_TERSOFF::ILP_TERSOFF(FILE* fid_ilp, FILE* fid_tersoff, int num_types, int nu
         &rcut_global);
       PRINT_SCANF_ERROR(count, 12, "Reading error for ILP_TERSOFF potential.");
 
-      ilp_para.CC[n][m] = CC;
-      ilp_para.C_6[n][m] = C6;
-      ilp_para.d[n][m] = d;
-      ilp_para.d_Seff[n][m] = d / sR / reff;
-      ilp_para.epsilon[n][m] = epsilon;
-      ilp_para.z0[n][m] = beta;
-      ilp_para.lambda[n][m] = alpha / beta;
-      ilp_para.delta2inv[n][m] = 1.0 / (delta * delta);
-      ilp_para.S[n][m] = S;
-      ilp_para.rcutsq_ilp[n][m] = rcut_ilp * rcut_ilp;
-      ilp_para.rcut_global[n][m] = rcut_global;
+      ilp_para_.CC[n][m] = CC;
+      ilp_para_.C_6[n][m] = C6;
+      ilp_para_.d[n][m] = d;
+      ilp_para_.d_Seff[n][m] = d / sR / reff;
+      ilp_para_.epsilon[n][m] = epsilon;
+      ilp_para_.z0[n][m] = beta;
+      ilp_para_.lambda[n][m] = alpha / beta;
+      ilp_para_.delta2inv[n][m] = 1.0 / (delta * delta);
+      ilp_para_.S[n][m] = S;
+      ilp_data_.set_cutoffs(n, m, rcut_ilp, rcut_global, rc);
+      ilp_para_.rcut_global[n][m] = rcut_global;
       float meV = 1e-3 * S;
-      ilp_para.CC[n][m] *= meV;
-      ilp_para.C_6[n][m] *= meV;
-      ilp_para.epsilon[n][m] *= meV;
-
-      if (rc < rcut_global)
-        rc = rcut_global;
+      ilp_para_.CC[n][m] *= meV;
+      ilp_para_.C_6[n][m] *= meV;
+      ilp_para_.epsilon[n][m] *= meV;
     }
   }
 
   // read Tersoff potential parameter
-  initialize_tersoff_1988(fid_tersoff, num_atoms);
+  initialize_tersoff_1988(fid_tersoff);
 
-  // initialize neighbor lists and some temp vectors
-  int max_neighbor_number = std::min(num_atoms, CUDA_MAX_NL_CBN);
-  ilp_data.NN.resize(num_atoms);
-  ilp_data.NL.resize(num_atoms * max_neighbor_number);
-  ilp_data.cell_count.resize(num_atoms);
-  ilp_data.cell_count_sum.resize(num_atoms);
-  ilp_data.cell_contents.resize(num_atoms);
-
-  // init ilp neighbor list
-  ilp_data.ilp_NN.resize(num_atoms);
-  ilp_data.ilp_NL.resize(num_atoms * MAX_ILP_NEIGHBOR_CBN);
-  ilp_data.reduce_NL.resize(num_atoms * max_neighbor_number);
-  ilp_data.big_ilp_NN.resize(num_atoms);
-  ilp_data.big_ilp_NL.resize(num_atoms * MAX_BIG_ILP_NEIGHBOR_CBN);
-
-  ilp_data.f12x.resize(num_atoms * max_neighbor_number);
-  ilp_data.f12y.resize(num_atoms * max_neighbor_number);
-  ilp_data.f12z.resize(num_atoms * max_neighbor_number);
-
-  ilp_data.f12x_ilp_neigh.resize(num_atoms * MAX_ILP_NEIGHBOR_CBN);
-  ilp_data.f12y_ilp_neigh.resize(num_atoms * MAX_ILP_NEIGHBOR_CBN);
-  ilp_data.f12z_ilp_neigh.resize(num_atoms * MAX_ILP_NEIGHBOR_CBN);
-
-  // initialize Tersoff neighbor list
-  tersoff_data.NN.resize(num_atoms);
-  tersoff_data.NL.resize(num_atoms * 1024); // the largest supported by CUDA
-  tersoff_data.cell_count.resize(num_atoms);
-  tersoff_data.cell_count_sum.resize(num_atoms);
-  tersoff_data.cell_contents.resize(num_atoms);
-
-  // memory for the partial forces dU_i/dr_ij
-  const int num_of_neighbors = MAX_TERSOFF_NEIGHBOR_NUM * num_atoms;
-  tersoff_data.f12x.resize(num_of_neighbors);
-  tersoff_data.f12y.resize(num_of_neighbors);
-  tersoff_data.f12z.resize(num_of_neighbors);
+  tersoff_data_.initialize(ilp_data_, num_atoms, NNEI, rc, rc_tersoff_);
 
   // init constant cutoff coeff
   float h_tap_coeff[8] = {1.0f, 0.0f, 0.0f, 0.0f, -35.0f, 84.0f, -70.0f, 20.0f};
   CHECK(gpuMemcpyToSymbol(Tap_coeff_CBN, h_tap_coeff, 8 * sizeof(float)));
-
-  // set ilp_flag to 1
-  ilp_flag = 1;
 }
 
-ILP_TERSOFF::~ILP_TERSOFF(void)
-{
-  // nothing
-}
+ILP_TERSOFF::~ILP_TERSOFF() = default;
 
-void ILP_TERSOFF::initialize_tersoff_1988(FILE* fid, int num_atoms)
+void ILP_TERSOFF::initialize_tersoff_1988(FILE* fid)
 {
-  int n_entries = num_types * num_types * num_types;
+  int n_entries = num_types_ * num_types_ * num_types_;
   // 14 parameters per entry of tersoff1988 + 5 pre-calculated values
   std::vector<double> cpu_ters(n_entries * NUM_PARAMS);
 
   char err[50] = "Error: Illegal Tersoff parameter.";
-  rc_tersoff = 0.0;
+  rc_tersoff_ = 0.0;
   int count = 0;
   double a, b, lambda, mu, beta, n, c, d, h, r1, r2, m, alpha, gamma;
   for (int i = 0; i < n_entries; i++) {
@@ -290,14 +246,11 @@ void ILP_TERSOFF::initialize_tersoff_1988(FILE* fid, int num_atoms)
       1.0 + cpu_ters[i * NUM_PARAMS + C2] / cpu_ters[i * NUM_PARAMS + D2];
     cpu_ters[i * NUM_PARAMS + PI_FACTOR] = PI / (r2 - r1);
     cpu_ters[i * NUM_PARAMS + MINUS_HALF_OVER_N] = -0.5 / n;
-    rc_tersoff = r2 > rc_tersoff ? r2 : rc_tersoff;
+    rc_tersoff_ = r2 > rc_tersoff_ ? r2 : rc_tersoff_;
   }
 
-  int num_of_neighbors = 50 * num_atoms;
-  tersoff_data.b.resize(num_of_neighbors);
-  tersoff_data.bp.resize(num_of_neighbors);
-  ters.resize(n_entries * NUM_PARAMS);
-  ters.copy_from_host(cpu_ters.data());
+  ters_.resize(n_entries * NUM_PARAMS);
+  ters_.copy_from_host(cpu_ters.data());
 }
 
 static __device__ __forceinline__ float calc_Tap(const float r_ij, const float Rcutinv)
@@ -335,66 +288,6 @@ calc_dTap(const float r_ij, const float Rcut, const float Rcutinv)
   }
 
   return dTap;
-}
-
-// create ILP neighbor list from main neighbor list to calculate normals
-static __global__ void ILP_neighbor(
-  const int number_of_particles,
-  const int N1,
-  const int N2,
-  const Box box,
-  const int* g_neighbor_number,
-  const int* g_neighbor_list,
-  const int* g_type,
-  ILP_CBN_Para ilp_para,
-  const double* __restrict__ g_x,
-  const double* __restrict__ g_y,
-  const double* __restrict__ g_z,
-  int* ilp_neighbor_number,
-  int* ilp_neighbor_list,
-  const int* group_label)
-{
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1; // particle index
-
-  if (n1 < N2) {
-    int count = 0;
-    int neighbor_number = g_neighbor_number[n1];
-    int type1 = g_type[n1];
-    double x1 = g_x[n1];
-    double y1 = g_y[n1];
-    double z1 = g_z[n1];
-
-    for (int i1 = 0; i1 < neighbor_number; ++i1) {
-      int n2 = g_neighbor_list[n1 + number_of_particles * i1];
-      int type2 = g_type[n2];
-
-      double x12 = g_x[n2] - x1;
-      double y12 = g_y[n2] - y1;
-      double z12 = g_z[n2] - z1;
-      apply_mic(box, x12, y12, z12);
-      double d12sq = x12 * x12 + y12 * y12 + z12 * z12;
-      double rcutsq = ilp_para.rcutsq_ilp[type1][type2];
-
-      if (group_label[n1] == group_label[n2] && d12sq < rcutsq && d12sq != 0) {
-        ilp_neighbor_list[count++ * number_of_particles + n1] = n2;
-      }
-    }
-    ilp_neighbor_number[n1] = count;
-
-    if (count > MAX_ILP_NEIGHBOR_CBN) {
-      // error, there are too many neighbors for some atoms,
-      printf("\n===== ILP neighbor number[%d] is greater than 3 =====\n", count);
-
-      int nei1 = ilp_neighbor_list[0 * number_of_particles + n1];
-      int nei2 = ilp_neighbor_list[1 * number_of_particles + n1];
-      int nei3 = ilp_neighbor_list[2 * number_of_particles + n1];
-      int nei4 = ilp_neighbor_list[3 * number_of_particles + n1];
-      printf(
-        "===== n1[%d] nei1[%d] nei2 [%d] nei3[%d] nei4[%d] =====\n", n1, nei1, nei2, nei3, nei4);
-      return;
-      // please check your configuration
-    }
-  }
 }
 
 // calculate the normals and its derivatives
@@ -702,7 +595,6 @@ static __device__ void calc_vdW(
   r6inv = r2inv * r2inv * r2inv;
   r8inv = r2inv * r6inv;
 
-  // TSvdw = 1.0 + exp(-d_Seff * r + d);
   // use double to avoid inf from exp function
   TSvdw = 1.0 + exp((double)(-d_Seff * r + d));
   TSvdwinv_double = 1.0 / TSvdw;
@@ -721,8 +613,6 @@ static __device__ void calc_vdW(
 static __global__ void gpu_find_force(
   ILP_CBN_Para ilp_para,
   const int number_of_particles,
-  const int N1,
-  const int N2,
   const Box box,
   const int* g_neighbor_number,
   const int* g_neighbor_list,
@@ -745,26 +635,26 @@ static __global__ void gpu_find_force(
   float* g_f12y_ilp_neigh,
   float* g_f12z_ilp_neigh)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1; // particle index
-  float s_fx = 0.0f;                                   // force_x
-  float s_fy = 0.0f;                                   // force_y
-  float s_fz = 0.0f;                                   // force_z
-  float s_pe = 0.0f;                                   // potential energy
-  float s_sxx = 0.0f;                                  // virial_stress_xx
-  float s_sxy = 0.0f;                                  // virial_stress_xy
-  float s_sxz = 0.0f;                                  // virial_stress_xz
-  float s_syx = 0.0f;                                  // virial_stress_yx
-  float s_syy = 0.0f;                                  // virial_stress_yy
-  float s_syz = 0.0f;                                  // virial_stress_yz
-  float s_szx = 0.0f;                                  // virial_stress_zx
-  float s_szy = 0.0f;                                  // virial_stress_zy
-  float s_szz = 0.0f;                                  // virial_stress_zz
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x; // particle index
+  float s_fx = 0.0f;                              // force_x
+  float s_fy = 0.0f;                              // force_y
+  float s_fz = 0.0f;                              // force_z
+  float s_pe = 0.0f;                              // potential energy
+  float s_sxx = 0.0f;                             // virial_stress_xx
+  float s_sxy = 0.0f;                             // virial_stress_xy
+  float s_sxz = 0.0f;                             // virial_stress_xz
+  float s_syx = 0.0f;                             // virial_stress_yx
+  float s_syy = 0.0f;                             // virial_stress_yy
+  float s_syz = 0.0f;                             // virial_stress_yz
+  float s_szx = 0.0f;                             // virial_stress_zx
+  float s_szy = 0.0f;                             // virial_stress_zy
+  float s_szz = 0.0f;                             // virial_stress_zz
 
   float r = 0.0f;
   float rsq = 0.0f;
   float Rcut = 0.0f;
 
-  if (n1 < N2) {
+  if (n1 < number_of_particles) {
     double x12d, y12d, z12d;
     float x12f, y12f, z12f;
     int neighbor_number = g_neighbor_number[n1];
@@ -959,7 +849,6 @@ static __global__ void gpu_find_force(
       s_pe += Tap * Vilp;
     }
 
-    // save force
     g_fx[n1] += s_fx;
     g_fy[n1] += s_fy;
     g_fz[n1] += s_fz;
@@ -973,7 +862,6 @@ static __global__ void gpu_find_force(
     g_f12z_ilp_neigh[index_ilp_vec[1]] = fk_temp[7];
     g_f12z_ilp_neigh[index_ilp_vec[2]] = fk_temp[8];
 
-    // save virial
     // xx xy xz    0 3 4
     // yx yy yz    6 1 5
     // zx zy zz    7 8 2
@@ -987,7 +875,6 @@ static __global__ void gpu_find_force(
     g_virial[n1 + 7 * number_of_particles] += s_szx;
     g_virial[n1 + 8 * number_of_particles] += s_szy;
 
-    // save potential
     g_potential[n1] += s_pe;
   }
 }
@@ -1091,8 +978,6 @@ find_e(int i, const double* __restrict__ ters, double d12, double d13, double& e
 // step 1: pre-compute all the bond-order functions and their derivatives
 static __global__ void find_force_tersoff_step1(
   const int number_of_particles,
-  const int N1,
-  const int N2,
   const Box box,
   const int num_types,
   const int* g_neighbor_number,
@@ -1106,8 +991,8 @@ static __global__ void find_force_tersoff_step1(
   double* g_bp)
 {
   int num_types2 = num_types * num_types;
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n1 < N2) {
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n1 < number_of_particles) {
     int neighbor_number = g_neighbor_number[n1];
     int type1 = g_type[n1];
     double x1 = LDG(g_x, n1);
@@ -1163,8 +1048,6 @@ static __global__ void find_force_tersoff_step1(
 // step 2: calculate all the partial forces dU_i/dr_ij
 static __global__ void find_force_tersoff_step2(
   const int number_of_particles,
-  const int N1,
-  const int N2,
   Box box,
   const int num_types,
   const int* g_neighbor_number,
@@ -1181,9 +1064,9 @@ static __global__ void find_force_tersoff_step2(
   double* g_f12y,
   double* g_f12z)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
   int num_types2 = num_types * num_types;
-  if (n1 < N2) {
+  if (n1 < number_of_particles) {
     int neighbor_number = g_neighbor_number[n1];
     int type1 = g_type[n1];
     double x1 = LDG(g_x, n1);
@@ -1280,153 +1163,69 @@ static __global__ void find_force_tersoff_step2(
       g_f12y[index] = f12y;
       g_f12z[index] = f12z;
     }
-    // save potential
     g_potential[n1] += pot_energy;
   }
 }
 
-// define the pure virtual func
 void ILP_TERSOFF::compute(
-  Box& box,
-  const GPU_Vector<int>& type,
-  const GPU_Vector<double>& position_per_atom,
-  GPU_Vector<double>& potential_per_atom,
-  GPU_Vector<double>& force_per_atom,
-  GPU_Vector<double>& virial_per_atom)
-{
-  // nothing
-}
-
-// #define USE_FIXED_NEIGHBOR 1
-#define UPDATE_TEMP 10
-// find force and related quantities
-void ILP_TERSOFF::compute_ilp(
+  const int number_of_atoms,
   Box& box,
   const GPU_Vector<int>& type,
   const GPU_Vector<double>& position_per_atom,
   GPU_Vector<double>& potential_per_atom,
   GPU_Vector<double>& force_per_atom,
   GPU_Vector<double>& virial_per_atom,
-  const std::vector<Group>& group)
+  const std::vector<Group>& group,
+  const float)
 {
+  if (static_cast<size_t>(number_of_atoms) != ilp_data_.NN.size()) {
+    PRINT_INPUT_ERROR("ILP atom count changed after initialization.");
+  }
   if (box.is_small_box(rc)) {
     PRINT_INPUT_ERROR("Cannot use small box for ILP-Tersoff.");
   }
 
-  const int number_of_atoms = type.size();
-  int grid_size = (N2 - N1 - 1) / BLOCK_SIZE_FORCE + 1;
+  int grid_size = (number_of_atoms - 1) / BLOCK_SIZE_FORCE + 1;
 
-  // ILP group labels
-  const int* group_label = group[ilp_group_method].label.data();
-
-#ifdef USE_FIXED_NEIGHBOR
-  static int num_calls = 0;
-  if (num_calls++ == 0) {
-#endif
-    find_neighbor_ilp(
-      N1,
-      N2,
-      rc,
-      BIG_ILP_CUTOFF_SQUARE,
-      box,
-      group_label,
-      type,
-      position_per_atom,
-      cell_scan_,
-      ilp_data.cell_count,
-      ilp_data.cell_count_sum,
-      ilp_data.cell_contents,
-      ilp_data.NN,
-      ilp_data.NL,
-      ilp_data.big_ilp_NN,
-      ilp_data.big_ilp_NL);
-
-    find_neighbor_SW(
-      N1,
-      N2,
-      rc_tersoff,
-      box,
-      group_label,
-      type,
-      position_per_atom,
-      cell_scan_,
-      tersoff_data.cell_count,
-      tersoff_data.cell_count_sum,
-      tersoff_data.cell_contents,
-      tersoff_data.NN,
-      tersoff_data.NL);
-
-    build_reduce_neighbor_list<<<grid_size, BLOCK_SIZE_FORCE>>>(
-      number_of_atoms, N1, N2, ilp_data.NN.data(), ilp_data.NL.data(), ilp_data.reduce_NL.data());
-#ifdef USE_FIXED_NEIGHBOR
+  if (ilp_group_method_ < 0 || static_cast<size_t>(ilp_group_method_) >= group.size()) {
+    PRINT_INPUT_ERROR("Invalid ILP-Tersoff layer group method.");
   }
-  num_calls %= UPDATE_TEMP;
-#endif
+  const int* group_label = group[ilp_group_method_].label.data();
+  tersoff_data_.update(ilp_data_, box, type, position_per_atom, group_label, group_label);
+  if (b_.size() < tersoff_data_.NL.size()) {
+    b_.resize(tersoff_data_.NL.size());
+    bp_.resize(tersoff_data_.NL.size());
+  }
 
   const double* x = position_per_atom.data();
   const double* y = position_per_atom.data() + number_of_atoms;
   const double* z = position_per_atom.data() + number_of_atoms * 2;
-  const int* NN = ilp_data.NN.data();
-  const int* NL = ilp_data.NL.data();
-  const int* big_ilp_NN = ilp_data.big_ilp_NN.data();
-  const int* big_ilp_NL = ilp_data.big_ilp_NL.data();
-  int* reduce_NL = ilp_data.reduce_NL.data();
-  int* ilp_NL = ilp_data.ilp_NL.data();
-  int* ilp_NN = ilp_data.ilp_NN.data();
-
-  const int* NN_tersoff = tersoff_data.NN.data();
-  const int* NL_tersoff = tersoff_data.NL.data();
-
-  ilp_data.ilp_NL.fill(0);
-  ilp_data.ilp_NN.fill(0);
-
-  // find ILP neighbor list
-  ILP_neighbor<<<grid_size, BLOCK_SIZE_FORCE>>>(
-    number_of_atoms,
-    N1,
-    N2,
-    box,
-    big_ilp_NN,
-    big_ilp_NL,
-    type.data(),
-    ilp_para,
-    x,
-    y,
-    z,
-    ilp_NN,
-    ilp_NL,
-    group_label);
-  GPU_CHECK_KERNEL
+  const int* NN = ilp_data_.NN.data();
+  const int* NL = ilp_data_.NL.data();
+  int* reduce_NL = ilp_data_.reduce_NL.data();
+  int* ilp_NL = ilp_data_.ilp_NL.data();
+  int* ilp_NN = ilp_data_.ilp_NN.data();
 
   // initialize force of ilp neighbor temporary vector
-  ilp_data.f12x_ilp_neigh.fill(0);
-  ilp_data.f12y_ilp_neigh.fill(0);
-  ilp_data.f12z_ilp_neigh.fill(0);
-  ilp_data.f12x.fill(0);
-  ilp_data.f12y.fill(0);
-  ilp_data.f12z.fill(0);
-
-  tersoff_data.f12x.fill(0);
-  tersoff_data.f12y.fill(0);
-  tersoff_data.f12z.fill(0);
+  ilp_data_.f12x.fill(0);
+  ilp_data_.f12y.fill(0);
+  ilp_data_.f12z.fill(0);
 
   double* g_fx = force_per_atom.data();
   double* g_fy = force_per_atom.data() + number_of_atoms;
   double* g_fz = force_per_atom.data() + number_of_atoms * 2;
   double* g_virial = virial_per_atom.data();
   double* g_potential = potential_per_atom.data();
-  float* g_f12x = ilp_data.f12x.data();
-  float* g_f12y = ilp_data.f12y.data();
-  float* g_f12z = ilp_data.f12z.data();
-  float* g_f12x_ilp_neigh = ilp_data.f12x_ilp_neigh.data();
-  float* g_f12y_ilp_neigh = ilp_data.f12y_ilp_neigh.data();
-  float* g_f12z_ilp_neigh = ilp_data.f12z_ilp_neigh.data();
+  float* g_f12x = ilp_data_.f12x.data();
+  float* g_f12y = ilp_data_.f12y.data();
+  float* g_f12z = ilp_data_.f12z.data();
+  float* g_f12x_ilp_neigh = ilp_data_.f12x_ilp_neigh.data();
+  float* g_f12y_ilp_neigh = ilp_data_.f12y_ilp_neigh.data();
+  float* g_f12z_ilp_neigh = ilp_data_.f12z_ilp_neigh.data();
 
   gpu_find_force<<<grid_size, BLOCK_SIZE_FORCE>>>(
-    ilp_para,
+    ilp_para_,
     number_of_atoms,
-    N1,
-    N2,
     box,
     NN,
     NL,
@@ -1452,14 +1251,13 @@ void ILP_TERSOFF::compute_ilp(
 
   reduce_force_many_body<<<grid_size, BLOCK_SIZE_FORCE>>>(
     number_of_atoms,
-    N1,
-    N2,
     box,
     NN,
     NL,
     reduce_NL,
     ilp_NN,
     ilp_NL,
+    ilp_data_.ilp_reverse.data(),
     x,
     y,
     z,
@@ -1478,51 +1276,48 @@ void ILP_TERSOFF::compute_ilp(
   // pre-compute the bond order functions and their derivatives
   find_force_tersoff_step1<<<grid_size, BLOCK_SIZE_FORCE>>>(
     number_of_atoms,
-    N1,
-    N2,
     box,
-    num_types,
-    tersoff_data.NN.data(),
-    tersoff_data.NL.data(),
+    num_types_,
+    tersoff_data_.NN.data(),
+    tersoff_data_.NL.data(),
     type.data(),
-    ters.data(),
+    ters_.data(),
     position_per_atom.data(),
     position_per_atom.data() + number_of_atoms,
     position_per_atom.data() + number_of_atoms * 2,
-    tersoff_data.b.data(),
-    tersoff_data.bp.data());
+    b_.data(),
+    bp_.data());
   GPU_CHECK_KERNEL
 
   // pre-compute the partial forces
   find_force_tersoff_step2<<<grid_size, BLOCK_SIZE_FORCE>>>(
     number_of_atoms,
-    N1,
-    N2,
     box,
-    num_types,
-    tersoff_data.NN.data(),
-    tersoff_data.NL.data(),
+    num_types_,
+    tersoff_data_.NN.data(),
+    tersoff_data_.NL.data(),
     type.data(),
-    ters.data(),
-    tersoff_data.b.data(),
-    tersoff_data.bp.data(),
+    ters_.data(),
+    b_.data(),
+    bp_.data(),
     position_per_atom.data(),
     position_per_atom.data() + number_of_atoms,
     position_per_atom.data() + number_of_atoms * 2,
     potential_per_atom.data(),
-    tersoff_data.f12x.data(),
-    tersoff_data.f12y.data(),
-    tersoff_data.f12z.data());
+    tersoff_data_.f12x.data(),
+    tersoff_data_.f12y.data(),
+    tersoff_data_.f12z.data());
   GPU_CHECK_KERNEL
 
   // the final step: calculate force and related quantities
   find_properties_many_body(
+    number_of_atoms,
     box,
-    tersoff_data.NN.data(),
-    tersoff_data.NL.data(),
-    tersoff_data.f12x.data(),
-    tersoff_data.f12y.data(),
-    tersoff_data.f12z.data(),
+    tersoff_data_.NN.data(),
+    tersoff_data_.NL.data(),
+    tersoff_data_.f12x.data(),
+    tersoff_data_.f12y.data(),
+    tersoff_data_.f12z.data(),
     position_per_atom,
     force_per_atom,
     virial_per_atom);

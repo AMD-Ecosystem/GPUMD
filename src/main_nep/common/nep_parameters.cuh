@@ -31,8 +31,9 @@ public:
   virtual bool parse_keyword(const char** param, int num_param);
 
   // parameters to be read in
-  int version;      // NEP version; only NEP4 is supported
-  int num_neurons1; // number of neurons in the hidden layer
+  int version;       // NEP version; only NEP4 is supported
+  int smooth_cutoff; // cutoff smoothness order: 1 (cosine), 2 (C2), 3 (C3), 4 (C4)
+  int num_neurons1;  // number of neurons in the hidden layer
   int basis_size_radial;
   int basis_size_angular;
   int n_max_radial;   // maximum order of the radial Chebyshev polynomials
@@ -67,6 +68,7 @@ public:
   bool is_version_set;
   bool is_type_set;
   bool is_cutoff_set;
+  bool is_smooth_cutoff_set;
   bool is_n_max_set;
   bool is_basis_size_set;
   bool is_l_max_set;
@@ -93,15 +95,14 @@ public:
 
   // some arrays
 
-  std::vector<float> type_weight_cpu; // relative force weight for different atom types (CPU)
-  std::vector<float> q_scaler_cpu;    // used to scale some descriptor components (CPU)
-  std::vector<std::string> elements;  // atom symbols
-  std::vector<int> atomic_numbers;    // atomic numbers
-  std::vector<float> zbl_para;        // parameters of zbl potential
-  std::vector<float> rc_radial;       // radial cutoff distance
-  std::vector<float> rc_angular;      // angular cutoff distance
-  float rc_radial_max = 0.0f;         // maximal radial cutoff
-  float rc_angular_max = 0.0f;        // maximal angular cutoff
+  std::vector<float> q_scaler_cpu;   // used to scale some descriptor components (CPU)
+  std::vector<std::string> elements; // atom symbols
+  std::vector<int> atomic_numbers;   // atomic numbers
+  std::vector<float> zbl_para;       // parameters of zbl potential
+  std::vector<float> rc_radial;      // radial cutoff distance
+  std::vector<float> rc_angular;     // angular cutoff distance
+  float rc_radial_max = 0.0f;        // maximal radial cutoff
+  float rc_angular_max = 0.0f;       // maximal angular cutoff
   bool has_multiple_cutoffs = false;
 
   GPU_Vector<float> q_scaler_gpu[16]; // used to scale some descriptor components (GPU)
@@ -114,14 +115,15 @@ protected:
   virtual void read_zbl_in();
 
 private:
+  void validate_zbl_cutoffs() const;
   void initialize_q_scaler();
   void parse_nep_compile(const char** param, int num_param);
   void parse_version(const char** param, int num_param);
   void parse_type(const char** param, int num_param);
-  void parse_type_weight(const char** param, int num_param);
   void parse_zbl(const char** param, int num_param);
   void parse_force_delta(const char** param, int num_param);
   void parse_cutoff(const char** param, int num_param);
+  void parse_smooth_cutoff(const char** param, int num_param);
   void parse_n_max(const char** param, int num_param);
   void parse_basis_size(const char** param, int num_param);
   void parse_l_max(const char** param, int num_param);

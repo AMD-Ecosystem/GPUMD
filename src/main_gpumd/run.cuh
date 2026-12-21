@@ -15,9 +15,6 @@
 
 #pragma once
 
-class Force;
-class Integrate;
-class Measure;
 class RunInput;
 
 #include "force/force.cuh"
@@ -43,31 +40,30 @@ private:
   void compute_force();
   void parse_one_keyword(const std::vector<std::string>& tokens, const RunInput& run_input);
 
-  // keyword parsing functions
   void parse_velocity(const std::vector<std::string>& tokens);
+  void parse_velocity_ramp(const std::vector<std::string>& tokens);
   void parse_change_box(const std::vector<std::string>& tokens);
   void
   parse_correct_velocity(const std::vector<std::string>& tokens, const std::vector<Group>& group);
   void parse_time_step(const std::vector<std::string>& tokens);
   void parse_run(const std::vector<std::string>& tokens);
 
-  int number_of_types; // number of atom types
-  int has_velocity_in_xyz = 0;
-  bool has_seen_dftd3_command = false;
-  bool has_seen_kspace_command = false;
+  int has_velocity_in_xyz_ = 0;
+  bool has_seen_dftd3_command_ = false;
+  bool has_seen_kspace_command_ = false;
   bool has_replicate_ = false;
   int replicate_size_[3] = {1, 1, 1};
   std::string first_potential_filename_;
-  double global_time = 0.0; // run time of entire simulation (fs)
-  double time_step = 1.0 / TIME_UNIT_CONVERSION;
-  double max_distance_per_step = -1.0;
-  Atom atom;
-  GPU_Vector<double> thermo; // some thermodynamic quantities
-  Velocity velocity;
-  Box box;
-  std::vector<Group> group;
+  double global_time_ = 0.0; // run time of entire simulation (fs)
+  double time_step_ = 1.0 / TIME_UNIT_CONVERSION;
+  double max_distance_per_step_ = -1.0;
+  Atom atom_;
+  GPU_Vector<double> thermo_; // some thermodynamic quantities
+  Velocity velocity_;
+  Box box_;
+  std::vector<Group> group_;
 
-  Force force;
-  Integrate integrate;
-  Measure measure;
+  Force force_;
+  Integrate integrate_;
+  Measure measure_;
 };

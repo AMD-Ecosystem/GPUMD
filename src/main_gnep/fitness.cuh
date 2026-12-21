@@ -55,16 +55,14 @@ protected:
   bool has_test_set = false;
   int N; // max atom number
   int num_batches = 0;
-  int number_of_variables = 10;           // number of variables
-  int number_of_variables_ann = 0;        // number of variables in ANN
-  int number_of_variables_descriptor = 0; // number of variables in descriptor
-  int maximum_epochs = 50;                // maximum number of epochs
-  int maximum_steps = 10000;              // maximum number of steps
-  float lr;                               // learning rate
-  float start_lr;                         // start learning rate
-  float stop_lr;                          // stop learning rate
-  int max_NN_radial;                      // radial neighbor list size
-  int max_NN_angular;                     // angular neighbor list size
+  int number_of_variables = 10; // number of variables
+  int maximum_epochs = 50;      // maximum number of epochs
+  int maximum_steps = 10000;    // maximum number of steps
+  float lr;                     // learning rate
+  float start_lr;               // start learning rate
+  float stop_lr;                // stop learning rate
+  int max_NN_radial;            // radial neighbor list size
+  int max_NN_angular;           // angular neighbor list size
   Adam* optimizer;
   FILE* fid_loss_out = NULL;
   std::unique_ptr<Potential> potential;
@@ -80,11 +78,8 @@ protected:
     float* prediction,
     float* reference,
     Dataset& dataset);
-  void update_learning_rate_cos(
-    float& lr,
-    int step,
-    int num_batches,
-    Parameters& para); // Update learning rate with Cosine Annealing
+  // Update learning rate with Cosine Annealing
+  void update_learning_rate_cos(float& lr, int step, int num_batches);
   void update_learning_rate_cos_restart(
     float& lr,
     int step,

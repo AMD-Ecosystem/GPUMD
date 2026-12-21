@@ -15,6 +15,7 @@ See :ref:`run.in <run_in>` for command order and how settings apply to successiv
 
    replicate
    potential
+   potential_mode
    dftd3
    kspace
    velocity
@@ -78,6 +79,7 @@ See :ref:`run.in <run_in>` for command order and how settings apply to successiv
    fix
    move
    correct_velocity
+   velocity_ramp
    deform
    deposit
    electron_stop
@@ -98,6 +100,7 @@ See :ref:`run.in <run_in>` for command order and how settings apply to successiv
 
    compute
    compute_chunk
+   compute_react_count
    compute_cmass
    compute_rdf
    compute_xrd
@@ -105,6 +108,8 @@ See :ref:`run.in <run_in>` for command order and how settings apply to successiv
    compute_adf
    compute_orientorder
    compute_sro
+   compute_cna
+   compute_cluster
 
 .. rubric:: Transport and time correlations
 

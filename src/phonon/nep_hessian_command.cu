@@ -29,7 +29,6 @@ Major contributors:
 #endif
 
 #include "force/force.cuh"
-#include "force/nep/nep_multigpu.cuh"
 #include "model/atom.cuh"
 #include "nep_analytic_hessian.cuh"
 #include "nep_hessian_command.cuh"
@@ -268,11 +267,21 @@ void check_output_paths(
 {
   std::vector<std::string> inputs = {"model.xyz", "run.in", actual_potential};
   for (const auto& line : run_input.lines()) {
-    if (line.tokens.empty() || line.tokens[0] != "potential")
+    const auto& tokens = line.tokens;
+    if (tokens.empty())
       continue;
-    for (size_t i = 1; i < line.tokens.size(); ++i)
-      if (regular_file(line.tokens[i]))
-        inputs.push_back(line.tokens[i]);
+    size_t first_file;
+    if (tokens[0] == "potential")
+      first_file = 1;
+    else if (tokens[0] == "active")
+      first_file = 6;
+    else if (tokens[0] == "dump_observer")
+      first_file = 5;
+    else
+      continue;
+    for (size_t i = first_file; i < tokens.size(); ++i)
+      if (regular_file(tokens[i]))
+        inputs.push_back(tokens[i]);
   }
   std::vector<std::string> outputs;
   for (const auto& path : requested_outputs)
@@ -411,7 +420,7 @@ void write_metadata(
   for (int i = 0; i < N; ++i) {
     if (i)
       output << ", ";
-    output << "\"" << json_escape(atom.cpu_atom_symbol[i]) << "\"";
+    output << "\"" << json_escape(atom.get_symbol(i)) << "\"";
   }
   output << "],\n";
   output << "    \"types\": [";
@@ -479,13 +488,12 @@ void write_metadata(
 
 void write_structure_snapshot(
   const std::string& path,
-  Force& force,
+  const double interaction_range,
   Box& box,
   Atom& atom,
   const std::vector<double>& position,
   const std::vector<double>& forces)
 {
-  const double interaction_range = 2.0 * force.get_potential(0).rc;
   const int N = atom.number_of_atoms;
   std::ofstream snapshot(path);
   if (!snapshot)
@@ -499,7 +507,7 @@ void write_structure_snapshot(
            << (box.pbc_z ? "T" : "F") << "\" hessian_interaction_range_A=" << interaction_range
            << "\n";
   for (int i = 0; i < N; ++i) {
-    snapshot << atom.cpu_atom_symbol[i];
+    snapshot << atom.get_symbol(i);
     for (int d = 0; d < 3; ++d)
       snapshot << " " << position[i + d * N];
     snapshot << " " << atom.cpu_mass[i];
@@ -556,19 +564,9 @@ void NEP_Hessian_Command::compute(
 {
   if (force.get_number_of_potentials() != 1)
     PRINT_INPUT_ERROR("compute_hessian requires exactly one potential.");
-  auto& potential = force.get_potential(0);
-  if (dynamic_cast<NEP_MULTIGPU*>(&potential))
-    PRINT_INPUT_ERROR("compute_hessian does not support NEP_MULTIGPU; use single-GPU NEP.");
-  auto* nep = dynamic_cast<NEP*>(&potential);
-  if (!nep)
-    PRINT_INPUT_ERROR("compute_hessian requires the single-GPU NEP implementation; this potential "
-                      "implementation is unsupported.");
-  if (nep->nep_model_type == 3)
-    PRINT_INPUT_ERROR("compute_hessian does not support temperature-dependent NEP models.");
-  if (nep->nep_model_type != 0)
-    PRINT_INPUT_ERROR("compute_hessian supports only ordinary NEP energy models.");
-  if (nep->ilp_flag != 0)
-    PRINT_INPUT_ERROR("compute_hessian does not support NEP with ILP.");
+  if (!force.supports_analytic_hessian())
+    PRINT_INPUT_ERROR(
+      "compute_hessian requires an ordinary, temperature-independent single-GPU NEP model.");
   if (run_input.contains("dftd3"))
     PRINT_INPUT_ERROR("compute_hessian does not support the DFT-D3 dispersion correction.");
   if (potential_filename.empty())
@@ -592,7 +590,6 @@ void NEP_Hessian_Command::compute(
   double potential_energy = 0.0;
   std::string error;
   const bool passed = compute_nep_analytic_hessian(
-    force,
     model,
     box,
     atom,
@@ -647,7 +644,8 @@ void NEP_Hessian_Command::compute(
   if (!structure_output_.empty()) {
     std::vector<double> position(atom.position_per_atom.size());
     atom.position_per_atom.copy_to_host(position.data());
-    write_structure_snapshot(structure_output_, force, box, atom, position, analytic_force);
+    write_structure_snapshot(
+      structure_output_, 2.0 * model.paramb.rc_radial_max, box, atom, position, analytic_force);
   }
   if (!metadata_output_.empty()) {
     const auto sym_diagnostics = nep_hessian::inspect(matrix, N, sparse ? &pattern : nullptr);

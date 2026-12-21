@@ -148,7 +148,7 @@ ComputeChunk::ComputeChunk(const std::vector<std::string>& tokens, Box& box)
   } else {
     PRINT_INPUT_ERROR("bin style must be bin/1d, bin/2d, or bin/3d.\n");
   }
-  const int first_quantity = 4 + 3 * dim_;
+  const size_t first_quantity = 4 + 3 * dim_;
   if (tokens.size() <= first_quantity) {
     PRINT_INPUT_ERROR(
       "compute_chunk requires dim origin delta per axis and at least one property.\n");
@@ -195,7 +195,7 @@ ComputeChunk::ComputeChunk(const std::vector<std::string>& tokens, Box& box)
     quantities_.push_back(quantity);
     printf("    %s\n", tokens[i].c_str());
   }
-  if (nchunk_ > INT_MAX / quantities_.size()) {
+  if (nchunk_ > INT_MAX / static_cast<int>(quantities_.size())) {
     PRINT_INPUT_ERROR("Too many values for compute_chunk.\n");
   }
   printf("    with %dD binning, %d chunks.\n", dim_, nchunk_);
@@ -204,13 +204,7 @@ ComputeChunk::ComputeChunk(const std::vector<std::string>& tokens, Box& box)
 }
 
 void ComputeChunk::pre_run(
-  const int number_of_steps,
-  const double time_step,
-  Integrate& integrate,
-  std::vector<Group>& group,
-  Atom& atom,
-  Box& box,
-  Force& force)
+  const int, const double, Integrate&, std::vector<Group>&, Atom& atom, Box&, Force&)
 {
   const size_t nvalues = nchunk_ * quantities_.size();
   ichunk_.resize(atom.number_of_atoms);
@@ -238,18 +232,15 @@ void ComputeChunk::pre_run(
 }
 
 void ComputeChunk::end_of_step(
-  const int number_of_steps,
-  int step,
-  const int fixed_group,
-  const int move_group,
-  const double global_time,
-  const double temperature,
-  Integrate& integrate,
-  Box& box,
-  std::vector<Group>& group,
-  GPU_Vector<double>& thermo,
+  const int,
+  const int step,
+  const double,
+  Integrate&,
+  std::vector<Group>&,
   Atom& atom,
-  Force& force)
+  Box& box,
+  GPU_Vector<double>&,
+  Force&)
 {
   if ((step + 1) % sample_interval_ != 0)
     return;
@@ -263,16 +254,7 @@ void ComputeChunk::end_of_step(
   }
 }
 
-void ComputeChunk::post_run(
-  Atom& atom,
-  Box& box,
-  Integrate& integrate,
-  const int number_of_steps,
-  const double time_step,
-  const double temperature)
-{
-  fclose(fid_);
-}
+void ComputeChunk::post_run(const int, const double, Integrate&, Atom&, Box&) { fclose(fid_); }
 
 void ComputeChunk::sample(const Atom& atom, const Box& box)
 {

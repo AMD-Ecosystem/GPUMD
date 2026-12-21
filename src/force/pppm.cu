@@ -23,6 +23,7 @@ Major contributors:
 ------------------------------------------------------------------------------*/
 
 #include "pppm.cuh"
+#include "pppm_kernels.cuh"
 #include "utilities/common.cuh"
 #include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
@@ -62,76 +63,18 @@ int get_best_K(const double required)
   return n;
 }
 
-__constant__ float sinc_coeff[6] = {
-  1.0f, -1.6666667e-1f, 8.3333333e-3f, -1.9841270e-4f, 2.7557319e-6f, -2.5052108e-8f};
-__constant__ float G_coeff[5] = {
-  1.0000000e+00f, -1.6666667e+00f, 7.7777778e-01f, -8.9947090e-02f, 7.0546737e-04f};
-__constant__ float W_coeff[5][5] = {
-  {2.6041667e-03f, -2.0833333e-02f, 6.2500000e-02f, -8.3333333e-02f, 4.1666667e-02f},
-  {1.9791667e-01f, -4.5833333e-01f, 2.5000000e-01f, 1.6666667e-01f, -1.6666667e-01f},
-  {5.9895833e-01f, 0.0000000e+00f, -6.2500000e-01f, 0.0000000e+00f, 2.5000000e-01f},
-  {1.9791667e-01f, 4.5833333e-01f, 2.5000000e-01f, -1.6666667e-01f, -1.6666667e-01f},
-  {2.6041667e-03f, 2.0833333e-02f, 6.2500000e-02f, 8.3333333e-02f, 4.1666667e-02f}};
-
-__device__ inline float sinc(const float x)
-{
-  float y = 0.0f;
-  if (x * x <= 1.0f) {
-    float term = 1.0f;
-    for (int i = 0; i < 6; ++i) {
-      y += sinc_coeff[i] * term;
-      term *= x * x;
-    }
-  } else {
-    y = sin(x) / x;
-  }
-  return y;
-}
-
 void __global__
 find_k_and_G_opt(const PPPM::Para para, float* g_kx, float* g_ky, float* g_kz, float* g_G)
 {
   int n = blockIdx.x * blockDim.x + threadIdx.x;
   if (n < para.K0K1K2) {
-    int nk[3];
-    nk[2] = n / para.K0K1;
-    nk[1] = (n - nk[2] * para.K0K1) / para.K[0];
-    nk[0] = n % para.K[0];
-
-    // Eqs. (2.25) and (2.26) in V. Ballenegger, J. J. Cerda, and C. Holm, JCTC 8, 936 (2012)
-    float denominator[3] = {0.0f};
-    for (int d = 0; d < 3; ++d) {
-      if (nk[d] >= para.K_half[d]) {
-        nk[d] -= para.K[d];
-      }
-      float t = sin(0.5f * para.two_pi_over_K[d] * nk[d]);
-      t *= t;
-      t = (((G_coeff[4] * t + G_coeff[3]) * t + G_coeff[2]) * t + G_coeff[1]) * t + G_coeff[0];
-      denominator[d] = t * t;
-    }
-    const float kx = nk[0] * para.b[0][0] + nk[1] * para.b[1][0] + nk[2] * para.b[2][0];
-    const float ky = nk[0] * para.b[0][1] + nk[1] * para.b[1][1] + nk[2] * para.b[2][1];
-    const float kz = nk[0] * para.b[0][2] + nk[1] * para.b[1][2] + nk[2] * para.b[2][2];
-    g_kx[n] = kx;
-    g_ky[n] = ky;
-    g_kz[n] = kz;
-    const float ksq = kx * kx + ky * ky + kz * kz;
-
-    // Eqs. (2.21) and (2.25) in V. Ballenegger, J. J. Cerda, and C. Holm, JCTC 8, 936 (2012)
-    float numerator = sinc(0.5f * para.two_pi_over_K[0] * nk[0]);
-    numerator *= sinc(0.5f * para.two_pi_over_K[1] * nk[1]);
-    numerator *= sinc(0.5f * para.two_pi_over_K[2] * nk[2]);
-    numerator = numerator * numerator * numerator * numerator * numerator;
-    numerator *= numerator;
-
-    // Eqs. (2.25) in V. Ballenegger, J. J. Cerda, and C. Holm, JCTC 8, 936 (2012)
-    if (ksq == 0.0f) {
-      g_G[n] = 0.0f;
-    } else {
-      float G_opt = numerator * para.two_pi_over_V / ksq * exp(-ksq * para.alpha_factor);
-      G_opt /= denominator[0] * denominator[1] * denominator[2];
-      g_G[n] = G_opt;
-    }
+    const int z = n / para.K0K1;
+    const int y = (n - z * para.K0K1) / para.K[0];
+    const auto mode = pppm_mode(para, n % para.K[0], y, z);
+    g_kx[n] = mode.kx;
+    g_ky[n] = mode.ky;
+    g_kz[n] = mode.kz;
+    g_G[n] = mode.G;
   }
 }
 
@@ -144,20 +87,8 @@ void __global__ set_mesh_to_zero(const PPPM::Para para, gpufftComplex* g_mesh)
   }
 }
 
-__device__ inline int get_index_within_mesh(const int K, const int n)
-{
-  int y = n;
-  if (n >= K) {
-    y = n - K;
-  } else if (n < 0) {
-    y = n + K;
-  }
-  return y;
-}
-
 __global__ void find_mesh(
-  const int N1,
-  const int N2,
+  const int N,
   const PPPM::Para para,
   const Box box,
   const float* g_charge,
@@ -166,8 +97,8 @@ __global__ void find_mesh(
   const double* g_z,
   gpufftComplex* g_mesh)
 {
-  const int n = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n < N2) {
+  const int n = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n < N) {
     const double x = g_x[n];
     const double y = g_y[n];
     const double z = g_z[n];
@@ -178,24 +109,8 @@ __global__ void find_mesh(
     const int ix = int(sx + 0.5f); // can be 0, ..., K[0]
     const int iy = int(sy + 0.5f); // can be 0, ..., K[1]
     const int iz = int(sz + 0.5f); // can be 0, ..., K[2]
-    const float dx = sx - ix;      // (-0.5, 0.5)
-    const float dy = sy - iy;      // (-0.5, 0.5)
-    const float dz = sz - iz;      // (-0.5, 0.5)
-    // Appendix E in M. Deserno and C. Holm, JCP 109, 7678 (1998)
-    float Wx[5] = {0.0f};
-    float Wy[5] = {0.0f};
-    float Wz[5] = {0.0f};
-    for (int d = 0; d < 5; ++d) {
-      Wx[d] =
-        (((W_coeff[d][4] * dx + W_coeff[d][3]) * dx + W_coeff[d][2]) * dx + W_coeff[d][1]) * dx +
-        W_coeff[d][0];
-      Wy[d] =
-        (((W_coeff[d][4] * dy + W_coeff[d][3]) * dy + W_coeff[d][2]) * dy + W_coeff[d][1]) * dy +
-        W_coeff[d][0];
-      Wz[d] =
-        (((W_coeff[d][4] * dz + W_coeff[d][3]) * dz + W_coeff[d][2]) * dz + W_coeff[d][1]) * dz +
-        W_coeff[d][0];
-    }
+    float Wx[5], Wy[5], Wz[5];
+    pppm_weights(sx - ix, sy - iy, sz - iz, Wx, Wy, Wz);
     for (int n0 = -2; n0 <= 2; ++n0) {
       const int neighbor0 = get_index_within_mesh(para.K[0], ix + n0); // can be 0, ..., K[0]-1
       for (int n1 = -2; n1 <= 2; ++n1) {
@@ -208,41 +123,6 @@ __global__ void find_mesh(
         }
       }
     }
-  }
-}
-
-void __global__ ik_times_mesh_times_G(
-  const PPPM::Para para,
-  const float* g_kx,
-  const float* g_ky,
-  const float* g_kz,
-  const float* g_G,
-  const gpufftComplex* g_mesh_fft,
-  gpufftComplex* g_mesh_fft_x,
-  gpufftComplex* g_mesh_fft_y,
-  gpufftComplex* g_mesh_fft_z)
-{
-  const int n = blockIdx.x * blockDim.x + threadIdx.x;
-  if (n < para.K0K1K2) {
-    const float kx = g_kx[n];
-    const float ky = g_ky[n];
-    const float kz = g_kz[n];
-    const float G = g_G[n];
-    gpufftComplex mesh_fft = g_mesh_fft[n];
-    g_mesh_fft_x[n] = {mesh_fft.y * kx * G, -mesh_fft.x * kx * G};
-    g_mesh_fft_y[n] = {mesh_fft.y * ky * G, -mesh_fft.x * ky * G};
-    g_mesh_fft_z[n] = {mesh_fft.y * kz * G, -mesh_fft.x * kz * G};
-  }
-}
-
-void __global__ find_mesh_G(
-  const PPPM::Para para, const float* g_G, const gpufftComplex* g_mesh, gpufftComplex* g_mesh_G)
-{
-  const int n = blockIdx.x * blockDim.x + threadIdx.x;
-  if (n < para.K0K1K2) {
-    const float G = g_G[n];
-    gpufftComplex mesh = g_mesh[n];
-    g_mesh_G[n] = {mesh.x * G, mesh.y * G};
   }
 }
 
@@ -285,7 +165,7 @@ void __global__ find_mesh_virial(
       B = -alpha_k_factor * kz * kx;
       g_mesh_virial_zx[n] = {B * GSx, B * GSy};
     } else {
-      // The k = 0 mode must be reset explicitly because mesh_virial is reused in-place
+      // The k = 0 mode must be reset explicitly because mesh_virial_ is reused in-place
       // across steps and later overwritten by inverse FFT output.
       g_mesh_virial_xx[n] = {0.0f, 0.0f};
       g_mesh_virial_yy[n] = {0.0f, 0.0f};
@@ -298,8 +178,7 @@ void __global__ find_mesh_virial(
 }
 
 __global__ void find_force_from_field(
-  const int N1,
-  const int N2,
+  const int N,
   const PPPM::Para para,
   const Box box,
   const float* g_charge,
@@ -315,8 +194,8 @@ __global__ void find_force_from_field(
   double* g_fy,
   double* g_fz)
 {
-  const int n = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n < N2) {
+  const int n = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n < N) {
     const double x = g_x[n];
     const double y = g_y[n];
     const double z = g_z[n];
@@ -327,24 +206,8 @@ __global__ void find_force_from_field(
     const int ix = int(sx + 0.5f); // can be 0, ..., K[0]
     const int iy = int(sy + 0.5f); // can be 0, ..., K[1]
     const int iz = int(sz + 0.5f); // can be 0, ..., K[2]
-    const float dx = sx - ix;      // (-0.5, 0.5)
-    const float dy = sy - iy;      // (-0.5, 0.5)
-    const float dz = sz - iz;      // (-0.5, 0.5)
-    // Appendix E in M. Deserno and C. Holm, JCP 109, 7678 (1998)
-    float Wx[5] = {0.0f};
-    float Wy[5] = {0.0f};
-    float Wz[5] = {0.0f};
-    for (int d = 0; d < 5; ++d) {
-      Wx[d] =
-        (((W_coeff[d][4] * dx + W_coeff[d][3]) * dx + W_coeff[d][2]) * dx + W_coeff[d][1]) * dx +
-        W_coeff[d][0];
-      Wy[d] =
-        (((W_coeff[d][4] * dy + W_coeff[d][3]) * dy + W_coeff[d][2]) * dy + W_coeff[d][1]) * dy +
-        W_coeff[d][0];
-      Wz[d] =
-        (((W_coeff[d][4] * dz + W_coeff[d][3]) * dz + W_coeff[d][2]) * dz + W_coeff[d][1]) * dz +
-        W_coeff[d][0];
-    }
+    float Wx[5], Wy[5], Wz[5];
+    pppm_weights(sx - ix, sy - iy, sz - iz, Wx, Wy, Wz);
     float D_real = 0.0f;
     float E[3] = {0.0f, 0.0f, 0.0f};
     for (int n0 = -2; n0 <= 2; ++n0) {
@@ -371,8 +234,6 @@ __global__ void find_force_from_field(
 
 __global__ void find_force_virial_potential_from_field(
   const int N,
-  const int N1,
-  const int N2,
   const PPPM::Para para,
   const Box box,
   const float* g_charge,
@@ -396,8 +257,8 @@ __global__ void find_force_virial_potential_from_field(
   double* g_virial,
   double* g_pe)
 {
-  const int n = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n < N2) {
+  const int n = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n < N) {
     const double x = g_x[n];
     const double y = g_y[n];
     const double z = g_z[n];
@@ -408,24 +269,8 @@ __global__ void find_force_virial_potential_from_field(
     const int ix = int(sx + 0.5f); // can be 0, ..., K[0]
     const int iy = int(sy + 0.5f); // can be 0, ..., K[1]
     const int iz = int(sz + 0.5f); // can be 0, ..., K[2]
-    const float dx = sx - ix;      // (-0.5, 0.5)
-    const float dy = sy - iy;      // (-0.5, 0.5)
-    const float dz = sz - iz;      // (-0.5, 0.5)
-    // Appendix E in M. Deserno and C. Holm, JCP 109, 7678 (1998)
-    float Wx[5] = {0.0f};
-    float Wy[5] = {0.0f};
-    float Wz[5] = {0.0f};
-    for (int d = 0; d < 5; ++d) {
-      Wx[d] =
-        (((W_coeff[d][4] * dx + W_coeff[d][3]) * dx + W_coeff[d][2]) * dx + W_coeff[d][1]) * dx +
-        W_coeff[d][0];
-      Wy[d] =
-        (((W_coeff[d][4] * dy + W_coeff[d][3]) * dy + W_coeff[d][2]) * dy + W_coeff[d][1]) * dy +
-        W_coeff[d][0];
-      Wz[d] =
-        (((W_coeff[d][4] * dz + W_coeff[d][3]) * dz + W_coeff[d][2]) * dz + W_coeff[d][1]) * dz +
-        W_coeff[d][0];
-    }
+    float Wx[5], Wy[5], Wz[5];
+    pppm_weights(sx - ix, sy - iy, sz - iz, Wx, Wy, Wz);
     float D_real = 0.0f;
     float E[3] = {0.0f, 0.0f, 0.0f};
     float V[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
@@ -574,55 +419,52 @@ void __global__ find_potential_and_virial(
 
 } // namespace
 
-PPPM::PPPM()
-{
-  // nothing
-}
+PPPM::PPPM() = default;
 
 PPPM::~PPPM() { destroy_plans(); }
 
 void PPPM::destroy_plans()
 {
-  if (plan_initialized) {
-    gpufftDestroy(plan);
-    plan_initialized = false;
+  if (plan_initialized_) {
+    gpufftDestroy(plan_);
+    plan_initialized_ = false;
   }
-  if (plan_virial_initialized) {
-    gpufftDestroy(plan_virial);
-    plan_virial_initialized = false;
+  if (plan_virial_initialized_) {
+    gpufftDestroy(plan_virial_);
+    plan_virial_initialized_ = false;
   }
 }
 
 void PPPM::allocate_memory()
 {
   destroy_plans();
-  kx.resize(para.K0K1K2);
-  ky.resize(para.K0K1K2);
-  kz.resize(para.K0K1K2);
-  G.resize(para.K0K1K2);
-  mesh.resize(para.K0K1K2);
-  mesh_G.resize(para.K0K1K2);
-  mesh_x.resize(para.K0K1K2);
-  mesh_y.resize(para.K0K1K2);
-  mesh_z.resize(para.K0K1K2);
-  // para.K[2] is the slowest changing dimension; para.K[0] is the fastest changing dimension
-  if (gpufftPlan3d(&plan, para.K[2], para.K[1], para.K[0], GPUFFT_C2C) != GPUFFT_SUCCESS) {
+  kx_.resize(para_.K0K1K2);
+  ky_.resize(para_.K0K1K2);
+  kz_.resize(para_.K0K1K2);
+  G_.resize(para_.K0K1K2);
+  mesh_.resize(para_.K0K1K2);
+  mesh_G_.resize(para_.K0K1K2);
+  mesh_x_.resize(para_.K0K1K2);
+  mesh_y_.resize(para_.K0K1K2);
+  mesh_z_.resize(para_.K0K1K2);
+  // para_.K[2] is the slowest changing dimension; para_.K[0] is the fastest changing dimension
+  if (gpufftPlan3d(&plan_, para_.K[2], para_.K[1], para_.K[0], GPUFFT_C2C) != GPUFFT_SUCCESS) {
     std::cout << "GPUFFT error: Plan creation failed" << std::endl;
     exit(1);
   }
-  plan_initialized = true;
+  plan_initialized_ = true;
 
-  if (need_peratom_virial) {
-    mesh_virial.resize(para.K0K1K2 * 6);
-    int n[3] = {para.K[2], para.K[1], para.K[0]};
+  if (need_peratom_virial_) {
+    mesh_virial_.resize(para_.K0K1K2 * 6);
+    int n[3] = {para_.K[2], para_.K[1], para_.K[0]};
     if (
       gpufftPlanMany(
-        &plan_virial, 3, n, NULL, 1, para.K0K1K2, NULL, 1, para.K0K1K2, GPUFFT_C2C, 6) !=
+        &plan_virial_, 3, n, NULL, 1, para_.K0K1K2, NULL, 1, para_.K0K1K2, GPUFFT_C2C, 6) !=
       GPUFFT_SUCCESS) {
       std::cout << "GPUFFT error: plan_virial creation failed" << std::endl;
       exit(1);
     }
-    plan_virial_initialized = true;
+    plan_virial_initialized_ = true;
   }
 }
 
@@ -630,80 +472,84 @@ void PPPM::initialize(
   const float alpha_input, const bool need_peratom_virial_input, const double mesh_spacing_input)
 {
   destroy_plans();
-  para = {};
-  mesh_spacing = mesh_spacing_input;
-  need_peratom_virial = need_peratom_virial_input;
-  para.alpha = alpha_input;
-  para.alpha_factor = 0.25f / (para.alpha * para.alpha);
+  para_ = {};
+  mesh_spacing_ = mesh_spacing_input;
+  need_peratom_virial_ = need_peratom_virial_input;
+  para_.alpha = alpha_input;
+  para_.alpha_factor = 0.25f / (para_.alpha * para_.alpha);
 }
 
-void PPPM::find_para(const int N, const Box& box)
+bool PPPM::Para::update_mesh(const Box& box, double mesh_spacing)
 {
   const float two_pi = 6.2831853f;
   const double volume = box.get_volume();
-  para.two_pi_over_V = two_pi / volume;
+  two_pi_over_V = two_pi / volume;
   for (int d = 0; d < 3; ++d) {
-    const double required = volume / box.get_area(d) / mesh_spacing;
-    if (required > para.K[d]) {
-      para.K[d] = get_best_K(required);
+    // The reciprocal vectors inside the cutoff sphere reach |m_d| = k_max |a_d| / (2 pi) along
+    // b_d, so the number of mesh points follows the length of cell vector d.
+    const double required = box.get_cell_vector_length(d) / mesh_spacing;
+    if (required > K[d]) {
+      K[d] = get_best_K(required);
     }
-    para.K_half[d] = para.K[d] / 2;
-    para.two_pi_over_K[d] = two_pi / para.K[d];
+    K_half[d] = K[d] / 2;
+    two_pi_over_K[d] = two_pi / K[d];
   }
-  const double number_of_points = double(para.K[0]) * para.K[1] * para.K[2];
+  const double number_of_points = double(K[0]) * K[1] * K[2];
   if (number_of_points > max_mesh_points) {
     PRINT_INPUT_ERROR("PPPM mesh is too large; increase spacing or reduce the box size.");
   }
-  if (number_of_points != para.K0K1K2) {
-    para.K0K1 = para.K[0] * para.K[1];
-    para.K0K1K2 = static_cast<int>(number_of_points);
-    allocate_memory();
-  }
-  para.potential_factor = K_C_SP / N;
+  const bool resized = number_of_points != K0K1K2;
+  K0K1 = K[0] * K[1];
+  K0K1K2 = static_cast<int>(number_of_points);
   for (int d = 0; d < 3; ++d) {
-    para.b[0][d] = two_pi * (float)box.cpu_h[9 + d];
-    para.b[1][d] = two_pi * (float)box.cpu_h[12 + d];
-    para.b[2][d] = two_pi * (float)box.cpu_h[15 + d];
+    b[0][d] = two_pi * (float)box.cpu_h[9 + d];
+    b[1][d] = two_pi * (float)box.cpu_h[12 + d];
+    b[2][d] = two_pi * (float)box.cpu_h[15 + d];
   }
+  return resized;
 }
 
-void PPPM::print_mesh(const int N1, const int N2, const Box& box, const GPU_Vector<float>& charge)
+void PPPM::Para::print_mesh(const Box& box, double mesh_spacing, const char* label) const
+{
+  printf(
+    "%s mesh: %d x %d x %d (target spacing %.17g A; actual spacing %.17g %.17g %.17g A).\n",
+    label,
+    K[0],
+    K[1],
+    K[2],
+    mesh_spacing,
+    box.get_cell_vector_length(0) / K[0],
+    box.get_cell_vector_length(1) / K[1],
+    box.get_cell_vector_length(2) / K[2]);
+}
+
+void PPPM::Para::print_force_error(
+  int number_of_charges, const Box& box, const GPU_Vector<float>& charge, const char* label) const
 {
   const double volume = box.get_volume();
-  printf(
-    "PPPM mesh: %d x %d x %d (target spacing %.17g A; actual spacing %.17g %.17g %.17g A).\n",
-    para.K[0],
-    para.K[1],
-    para.K[2],
-    mesh_spacing,
-    volume / box.get_area(0) / para.K[0],
-    volume / box.get_area(1) / para.K[1],
-    volume / box.get_area(2) / para.K[2]);
-
   // Root-mean-square force error for ik differentiation and five-point charge assignment
   // with the optimal influence function, Eq. (38) of M. Deserno and C. Holm, JCP 109, 7694 (1998).
   // The coefficients are a_m^(5) of Table II therein.
   // Eq. (38) holds for a cubic box. Here it is evaluated per direction with the thickness of the
-  // cell as L, and the root mean square of the three values is reported.
+  // cell as L and the mesh spacing along the cell vector as h, and the root mean square of the
+  // three values is reported.
   const double coefficients[5] = {
     1.0 / 23232.0,
     7601.0 / 13628160.0,
     143.0 / 69120.0,
     517231.0 / 106536960.0,
     106640677.0 / 11737571328.0};
-  const int number_of_charges = N2 - N1;
   std::vector<float> q(number_of_charges);
-  CHECK(gpuMemcpy(
-    q.data(), charge.data() + N1, sizeof(float) * number_of_charges, gpuMemcpyDeviceToHost));
+  CHECK(
+    gpuMemcpy(q.data(), charge.data(), sizeof(float) * number_of_charges, gpuMemcpyDeviceToHost));
   double sum_of_squared_charges = 0.0;
   for (const float q_i : q) {
     sum_of_squared_charges += double(q_i) * q_i;
   }
-  const double alpha = para.alpha;
   double squared_error = 0.0;
   for (int d = 0; d < 3; ++d) {
     const double thickness = volume / box.get_area(d);
-    const double h_alpha = thickness / para.K[d] * alpha;
+    const double h_alpha = box.get_cell_vector_length(d) / K[d] * alpha;
     double sum = 0.0;
     for (int m = 0; m < 5; ++m) {
       sum += coefficients[m] * std::pow(h_alpha, 2 * m);
@@ -714,13 +560,11 @@ void PPPM::print_mesh(const int N1, const int N2, const Box& box, const GPU_Vect
       (thickness * thickness);
     squared_error += error * error;
   }
-  printf("PPPM force error estimate: %.3e eV/A.\n", std::sqrt(squared_error / 3.0));
+  printf("%s force error estimate: %.3e eV/A.\n", label, std::sqrt(squared_error / 3.0));
 }
 
 void PPPM::find_force(
   const int N,
-  const int N1,
-  const int N2,
   const Box& box,
   const GPU_Vector<float>& charge,
   const GPU_Vector<double>& position_per_atom,
@@ -729,91 +573,94 @@ void PPPM::find_force(
   GPU_Vector<double>& virial_per_atom,
   GPU_Vector<double>& potential_per_atom)
 {
-  const bool first_mesh = !plan_initialized;
-  find_para(N, box);
+  const bool first_mesh = !plan_initialized_;
+  if (para_.update_mesh(box, mesh_spacing_)) {
+    allocate_memory();
+  }
+  para_.potential_factor = K_C_SP / N;
   if (first_mesh) {
-    print_mesh(N1, N2, box, charge);
+    para_.print_mesh(box, mesh_spacing_, "PPPM");
+    para_.print_force_error(N, box, charge, "PPPM");
   }
 
-  find_k_and_G_opt<<<(para.K0K1K2 - 1) / 64 + 1, 64>>>(
-    para, kx.data(), ky.data(), kz.data(), G.data());
+  find_k_and_G_opt<<<(para_.K0K1K2 - 1) / 64 + 1, 64>>>(
+    para_, kx_.data(), ky_.data(), kz_.data(), G_.data());
   GPU_CHECK_KERNEL
 
-  set_mesh_to_zero<<<(para.K0K1K2 - 1) / 64 + 1, 64>>>(para, mesh.data());
+  set_mesh_to_zero<<<(para_.K0K1K2 - 1) / 64 + 1, 64>>>(para_, mesh_.data());
   GPU_CHECK_KERNEL
 
   find_mesh<<<(N - 1) / 64 + 1, 64>>>(
-    N1,
-    N2,
-    para,
+    N,
+    para_,
     box,
     charge.data(),
     position_per_atom.data(),
     position_per_atom.data() + N,
     position_per_atom.data() + N * 2,
-    mesh.data());
+    mesh_.data());
   GPU_CHECK_KERNEL
 
-  if (gpufftExecC2C(plan, mesh.data(), mesh.data(), GPUFFT_FORWARD) != GPUFFT_SUCCESS) {
+  if (gpufftExecC2C(plan_, mesh_.data(), mesh_.data(), GPUFFT_FORWARD) != GPUFFT_SUCCESS) {
     std::cout << "GPUFFT error: ExecC2C Forward failed" << std::endl;
     exit(1);
   }
 
-  ik_times_mesh_times_G<<<(para.K0K1K2 - 1) / 64 + 1, 64>>>(
-    para,
-    kx.data(),
-    ky.data(),
-    kz.data(),
-    G.data(),
-    mesh.data(),
-    mesh_x.data(),
-    mesh_y.data(),
-    mesh_z.data());
+  ik_times_mesh_times_G<<<(para_.K0K1K2 - 1) / 64 + 1, 64>>>(
+    para_,
+    kx_.data(),
+    ky_.data(),
+    kz_.data(),
+    G_.data(),
+    mesh_.data(),
+    mesh_x_.data(),
+    mesh_y_.data(),
+    mesh_z_.data());
   GPU_CHECK_KERNEL
 
-  find_mesh_G<<<(para.K0K1K2 - 1) / 64 + 1, 64>>>(para, G.data(), mesh.data(), mesh_G.data());
+  find_mesh_G<<<(para_.K0K1K2 - 1) / 64 + 1, 64>>>(para_, G_.data(), mesh_.data(), mesh_G_.data());
   GPU_CHECK_KERNEL
 
-  if (need_peratom_virial) {
-    find_mesh_virial<<<(para.K0K1K2 - 1) / 64 + 1, 64>>>(
-      para,
-      kx.data(),
-      ky.data(),
-      kz.data(),
-      G.data(),
-      mesh.data(),
-      mesh_virial.data() + para.K0K1K2 * 0,
-      mesh_virial.data() + para.K0K1K2 * 1,
-      mesh_virial.data() + para.K0K1K2 * 2,
-      mesh_virial.data() + para.K0K1K2 * 3,
-      mesh_virial.data() + para.K0K1K2 * 4,
-      mesh_virial.data() + para.K0K1K2 * 5);
+  if (need_peratom_virial_) {
+    find_mesh_virial<<<(para_.K0K1K2 - 1) / 64 + 1, 64>>>(
+      para_,
+      kx_.data(),
+      ky_.data(),
+      kz_.data(),
+      G_.data(),
+      mesh_.data(),
+      mesh_virial_.data() + para_.K0K1K2 * 0,
+      mesh_virial_.data() + para_.K0K1K2 * 1,
+      mesh_virial_.data() + para_.K0K1K2 * 2,
+      mesh_virial_.data() + para_.K0K1K2 * 3,
+      mesh_virial_.data() + para_.K0K1K2 * 4,
+      mesh_virial_.data() + para_.K0K1K2 * 5);
     GPU_CHECK_KERNEL
   }
 
-  if (gpufftExecC2C(plan, mesh_G.data(), mesh_G.data(), GPUFFT_INVERSE) != GPUFFT_SUCCESS) {
+  if (gpufftExecC2C(plan_, mesh_G_.data(), mesh_G_.data(), GPUFFT_INVERSE) != GPUFFT_SUCCESS) {
     std::cout << "GPUFFT error: ExecC2C Inverse failed" << std::endl;
     exit(1);
   }
 
-  if (gpufftExecC2C(plan, mesh_x.data(), mesh_x.data(), GPUFFT_INVERSE) != GPUFFT_SUCCESS) {
+  if (gpufftExecC2C(plan_, mesh_x_.data(), mesh_x_.data(), GPUFFT_INVERSE) != GPUFFT_SUCCESS) {
     std::cout << "GPUFFT error: ExecC2C Inverse failed" << std::endl;
     exit(1);
   }
 
-  if (gpufftExecC2C(plan, mesh_y.data(), mesh_y.data(), GPUFFT_INVERSE) != GPUFFT_SUCCESS) {
+  if (gpufftExecC2C(plan_, mesh_y_.data(), mesh_y_.data(), GPUFFT_INVERSE) != GPUFFT_SUCCESS) {
     std::cout << "GPUFFT error: ExecC2C Inverse failed" << std::endl;
     exit(1);
   }
 
-  if (gpufftExecC2C(plan, mesh_z.data(), mesh_z.data(), GPUFFT_INVERSE) != GPUFFT_SUCCESS) {
+  if (gpufftExecC2C(plan_, mesh_z_.data(), mesh_z_.data(), GPUFFT_INVERSE) != GPUFFT_SUCCESS) {
     std::cout << "GPUFFT error: ExecC2C Inverse failed" << std::endl;
     exit(1);
   }
 
-  if (need_peratom_virial) {
+  if (need_peratom_virial_) {
     if (
-      gpufftExecC2C(plan_virial, mesh_virial.data(), mesh_virial.data(), GPUFFT_INVERSE) !=
+      gpufftExecC2C(plan_virial_, mesh_virial_.data(), mesh_virial_.data(), GPUFFT_INVERSE) !=
       GPUFFT_SUCCESS) {
       std::cout << "GPUFFT error: ExecC2C Inverse failed" << std::endl;
       exit(1);
@@ -822,24 +669,22 @@ void PPPM::find_force(
     // get force, virial, and potential in single kernel
     find_force_virial_potential_from_field<<<(N - 1) / 64 + 1, 64>>>(
       N,
-      N1,
-      N2,
-      para,
+      para_,
       box,
       charge.data(),
       position_per_atom.data(),
       position_per_atom.data() + N,
       position_per_atom.data() + N * 2,
-      mesh_G.data(),
-      mesh_x.data(),
-      mesh_y.data(),
-      mesh_z.data(),
-      mesh_virial.data() + para.K0K1K2 * 0,
-      mesh_virial.data() + para.K0K1K2 * 1,
-      mesh_virial.data() + para.K0K1K2 * 2,
-      mesh_virial.data() + para.K0K1K2 * 3,
-      mesh_virial.data() + para.K0K1K2 * 4,
-      mesh_virial.data() + para.K0K1K2 * 5,
+      mesh_G_.data(),
+      mesh_x_.data(),
+      mesh_y_.data(),
+      mesh_z_.data(),
+      mesh_virial_.data() + para_.K0K1K2 * 0,
+      mesh_virial_.data() + para_.K0K1K2 * 1,
+      mesh_virial_.data() + para_.K0K1K2 * 2,
+      mesh_virial_.data() + para_.K0K1K2 * 3,
+      mesh_virial_.data() + para_.K0K1K2 * 4,
+      mesh_virial_.data() + para_.K0K1K2 * 5,
       D_real.data(),
       force_per_atom.data(),
       force_per_atom.data() + N,
@@ -850,18 +695,17 @@ void PPPM::find_force(
   } else {
     // get force only
     find_force_from_field<<<(N - 1) / 64 + 1, 64>>>(
-      N1,
-      N2,
-      para,
+      N,
+      para_,
       box,
       charge.data(),
       position_per_atom.data(),
       position_per_atom.data() + N,
       position_per_atom.data() + N * 2,
-      mesh_G.data(),
-      mesh_x.data(),
-      mesh_y.data(),
-      mesh_z.data(),
+      mesh_G_.data(),
+      mesh_x_.data(),
+      mesh_y_.data(),
+      mesh_z_.data(),
       D_real.data(),
       force_per_atom.data(),
       force_per_atom.data() + N,
@@ -871,12 +715,12 @@ void PPPM::find_force(
     // then get average potential and virial
     find_potential_and_virial<<<7, 1024>>>(
       N,
-      para,
-      mesh.data(),
-      kx.data(),
-      ky.data(),
-      kz.data(),
-      G.data(),
+      para_,
+      mesh_.data(),
+      kx_.data(),
+      ky_.data(),
+      kz_.data(),
+      G_.data(),
       virial_per_atom.data(),
       potential_per_atom.data());
     GPU_CHECK_KERNEL

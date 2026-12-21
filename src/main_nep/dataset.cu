@@ -100,6 +100,7 @@ void Dataset::initialize_gpu_data(NEP_Parameters& para)
   energy_weight_cpu.resize(Nc);
   virial_ref_cpu.resize(Nc * 6);
   force_ref_cpu.resize(N * 3);
+  std::vector<float> force_weight_cpu(N);
 
   for (int n = 0; n < Nc; ++n) {
     pbc_cpu[n] = structures[n].pbc;
@@ -126,20 +127,21 @@ void Dataset::initialize_gpu_data(NEP_Parameters& para)
       force_ref_cpu[Na_sum_cpu[n] + na] = structures[n].fx[na];
       force_ref_cpu[Na_sum_cpu[n] + na + N] = structures[n].fy[na];
       force_ref_cpu[Na_sum_cpu[n] + na + N * 2] = structures[n].fz[na];
+      force_weight_cpu[Na_sum_cpu[n] + na] =
+        structures[n].force_weight.empty() ? 1.0f : structures[n].force_weight[na];
     }
   }
-
-  type_weight_gpu.resize(NUM_ELEMENTS);
 
   energy_ref_gpu.resize(Nc);
   energy_weight_gpu.resize(Nc);
   virial_ref_gpu.resize(Nc * 6);
   force_ref_gpu.resize(N * 3);
-  type_weight_gpu.copy_from_host(para.type_weight_cpu.data());
+  force_weight_gpu.resize(N);
   set_energy_reference(para.energy_reference);
   energy_weight_gpu.copy_from_host(energy_weight_cpu.data());
   virial_ref_gpu.copy_from_host(virial_ref_cpu.data());
   force_ref_gpu.copy_from_host(force_ref_cpu.data());
+  force_weight_gpu.copy_from_host(force_weight_cpu.data());
 
   box.resize(Nc * 18);
   box_original.resize(Nc * 9);
@@ -191,7 +193,7 @@ static __global__ void gpu_find_neighbor_number(
     const float* __restrict__ box = g_box + 18 * blockIdx.x;
     const float* __restrict__ box_original = g_box_original + 9 * blockIdx.x;
     const int* __restrict__ num_cell = g_num_cell + 3 * blockIdx.x;
-    const int is_periodic = g_pbc[blockIdx.x];
+    const int pbc = g_pbc[blockIdx.x];
     float x1 = x[n1];
     float y1 = y[n1];
     float z1 = z[n1];
@@ -211,8 +213,8 @@ static __global__ void gpu_find_neighbor_number(
             float x12 = x[n2] + delta_x - x1;
             float y12 = y[n2] + delta_y - y1;
             float z12 = z[n2] + delta_z - z1;
-            if (is_periodic) {
-              dev_apply_mic(box, x12, y12, z12);
+            if (pbc) {
+              dev_apply_mic(box, pbc, x12, y12, z12);
             }
             float distance_square = x12 * x12 + y12 * y12 + z12 * z12;
             int t2 = g_type[n2];
@@ -265,7 +267,7 @@ static __global__ void gpu_find_neighbor_list(
     const float* __restrict__ box = g_box + 18 * blockIdx.x;
     const float* __restrict__ box_original = g_box_original + 9 * blockIdx.x;
     const int* __restrict__ num_cell = g_num_cell + 3 * blockIdx.x;
-    const int is_periodic = g_pbc[blockIdx.x];
+    const int pbc = g_pbc[blockIdx.x];
     float x1 = x[n1];
     float y1 = y[n1];
     float z1 = z[n1];
@@ -285,8 +287,8 @@ static __global__ void gpu_find_neighbor_list(
             float x12 = x[n2] + delta_x - x1;
             float y12 = y[n2] + delta_y - y1;
             float z12 = z[n2] + delta_z - z1;
-            if (is_periodic) {
-              dev_apply_mic(box, x12, y12, z12);
+            if (pbc) {
+              dev_apply_mic(box, pbc, x12, y12, z12);
             }
             float distance_square = x12 * x12 + y12 * y12 + z12 * z12;
             int t2 = g_type[n2];
@@ -320,17 +322,17 @@ static __global__ void gpu_find_neighbor_list(
 void NEP_Neighbor::prepare(NEP_Parameters& para, Dataset& dataset, int device_id)
 {
   // Training datasets and their positions are immutable after construction.
-  if (neighbor_dataset == &dataset) {
+  if (neighbor_dataset_ == &dataset) {
     return;
   }
 
   CHECK(gpuSetDevice(device_id));
 
-  if (rc_radial.size() == 0) {
-    rc_radial.resize(para.rc_radial.size());
-    rc_radial.copy_from_host(para.rc_radial.data());
-    rc_angular.resize(para.rc_angular.size());
-    rc_angular.copy_from_host(para.rc_angular.data());
+  if (rc_radial_.size() == 0) {
+    rc_radial_.resize(para.rc_radial.size());
+    rc_radial_.copy_from_host(para.rc_radial.data());
+    rc_angular_.resize(para.rc_angular.size());
+    rc_angular_.copy_from_host(para.rc_angular.data());
   }
 
   if (dataset.total_NN_radial > static_cast<int>(NL_radial.size())) {
@@ -351,8 +353,8 @@ void NEP_Neighbor::prepare(NEP_Parameters& para, Dataset& dataset, int device_id
     dataset.Na.data(),
     dataset.Na_sum.data(),
     dataset.type.data(),
-    rc_radial.data(),
-    rc_angular.data(),
+    rc_radial_.data(),
+    rc_angular_.data(),
     dataset.box.data(),
     dataset.box_original.data(),
     dataset.num_cell.data(),
@@ -374,7 +376,7 @@ void NEP_Neighbor::prepare(NEP_Parameters& para, Dataset& dataset, int device_id
     z12_angular.data());
   GPU_CHECK_KERNEL
 
-  neighbor_dataset = &dataset;
+  neighbor_dataset_ = &dataset;
 }
 
 void Dataset::find_neighbor(NEP_Parameters& para)
@@ -501,8 +503,7 @@ static __global__ void gpu_sum_force_error(
   float force_delta,
   int* g_Na,
   int* g_Na_sum,
-  int* g_type,
-  float* g_type_weight,
+  const float* g_force_weight,
   float* g_fx,
   float* g_fy,
   float* g_fz,
@@ -527,8 +528,7 @@ static __global__ void gpu_sum_force_error(
     float dz = g_fz[n] - fz_ref;
     float diff_square = dx * dx + dy * dy + dz * dz;
     if (use_weight) {
-      float type_weight = g_type_weight[g_type[n]];
-      diff_square *= type_weight * type_weight;
+      diff_square *= g_force_weight[n];
     }
     if (use_weight && force_delta > 0.0f) {
       float force_magnitude = sqrt(fx_ref * fx_ref + fy_ref * fy_ref + fz_ref * fz_ref);
@@ -560,8 +560,7 @@ Dataset::get_rmse_force(NEP_Parameters& para, const bool use_weight, int device_
     para.force_delta,
     Na.data(),
     Na_sum.data(),
-    type.data(),
-    type_weight_gpu.data(),
+    force_weight_gpu.data(),
     force.data(),
     force.data() + N,
     force.data() + N * 2,

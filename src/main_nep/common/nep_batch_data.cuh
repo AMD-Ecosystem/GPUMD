@@ -26,12 +26,12 @@ class NEP_Batch_Data
 public:
   T& create(const Dataset& dataset)
   {
-    if (dataset.batch_index >= 0 && train.size() <= dataset.batch_index) {
-      train.resize(dataset.batch_index + 1);
+    if (dataset.batch_index >= 0 && train_.size() <= static_cast<size_t>(dataset.batch_index)) {
+      train_.resize(static_cast<size_t>(dataset.batch_index) + 1);
     }
-    auto& devices = dataset.batch_index < 0 ? test : train[dataset.batch_index];
-    if (devices.size() <= dataset.device_id) {
-      devices.resize(dataset.device_id + 1);
+    auto& devices = dataset.batch_index < 0 ? test_ : train_[dataset.batch_index];
+    if (devices.size() <= static_cast<size_t>(dataset.device_id)) {
+      devices.resize(static_cast<size_t>(dataset.device_id) + 1);
     }
     devices[dataset.device_id].reset(new T);
     return *devices[dataset.device_id];
@@ -39,11 +39,11 @@ public:
 
   T& get(const Dataset& dataset)
   {
-    auto& devices = dataset.batch_index < 0 ? test : train[dataset.batch_index];
+    auto& devices = dataset.batch_index < 0 ? test_ : train_[dataset.batch_index];
     return *devices[dataset.device_id];
   }
 
 private:
-  std::vector<std::vector<std::unique_ptr<T>>> train;
-  std::vector<std::unique_ptr<T>> test;
+  std::vector<std::vector<std::unique_ptr<T>>> train_;
+  std::vector<std::unique_ptr<T>> test_;
 };

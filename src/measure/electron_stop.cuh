@@ -44,36 +44,33 @@ public:
 
   void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
     Atom& atom,
+    Box& box,
+    GPU_Vector<double>& thermo,
     Force& force) override;
 
   void post_run(
-    Atom& atom,
-    Box& box,
-    Integrate& integrate,
     const int number_of_steps,
     const double time_step,
-    const double temperature) override;
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
 
 private:
-  int num_points = 0;
-  double energy_min;
-  double energy_max;
-  double energy_interval;
-  double stopping_power_loss = 0.0;
-  std::vector<double> stopping_power_cpu;
-  GPU_Vector<double> stopping_power_gpu;
-  GPU_Vector<double> stopping_force;
-  GPU_Vector<double> stopping_loss;
+  int num_points_ = 0;
+  double energy_min_;
+  double energy_max_;
+  double energy_interval_;
+  double stopping_power_loss_ = 0.0;
+  std::vector<double> stopping_power_cpu_;
+  GPU_Vector<double> stopping_power_gpu_;
+  GPU_Vector<double> stopping_force_;
+  GPU_Vector<double> stopping_loss_;
+  GPU_Vector<double> reduction_;
 
   void apply_stopping_force(const double time_step, Atom& atom);
   void accumulate_stopping_loss(Atom& atom);

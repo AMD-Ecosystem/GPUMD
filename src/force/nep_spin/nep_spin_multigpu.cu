@@ -24,6 +24,7 @@ Major contributors:
 #include "nep_spin_multigpu.cuh"
 #include "utilities/gpu_vector.cuh"
 #include <algorithm>
+#include <functional>
 #include <future>
 #include <limits>
 
@@ -47,22 +48,9 @@ static __device__ void find_cell_id(
   const double sx = box.cpu_h[9] * x + box.cpu_h[10] * y + box.cpu_h[11] * z;
   const double sy = box.cpu_h[12] * x + box.cpu_h[13] * y + box.cpu_h[14] * z;
   const double sz = box.cpu_h[15] * x + box.cpu_h[16] * y + box.cpu_h[17] * z;
-  cell_id_x = floor(sx * box.thickness_x * rc_inv);
-  cell_id_y = floor(sy * box.thickness_y * rc_inv);
-  cell_id_z = floor(sz * box.thickness_z * rc_inv);
-
-  while (cell_id_x < 0)
-    cell_id_x += nx;
-  while (cell_id_x >= nx)
-    cell_id_x -= nx;
-  while (cell_id_y < 0)
-    cell_id_y += ny;
-  while (cell_id_y >= ny)
-    cell_id_y -= ny;
-  while (cell_id_z < 0)
-    cell_id_z += nz;
-  while (cell_id_z >= nz)
-    cell_id_z -= nz;
+  cell_id_x = get_cell_index(sx * box.thickness_x * rc_inv, nx);
+  cell_id_y = get_cell_index(sy * box.thickness_y * rc_inv, ny);
+  cell_id_z = get_cell_index(sz * box.thickness_z * rc_inv, nz);
   if (partition_direction == 0) {
     cell_id = cell_id_y + ny * (cell_id_z + nz * cell_id_x);
   } else if (partition_direction == 1) {
@@ -177,7 +165,7 @@ static void find_cell_list(
   const int N_cells = num_bins[0] * num_bins[1] * num_bins[2];
 
   // number of cells is allowed to be larger than the number of atoms
-  if (N_cells > cell_count.size()) {
+  if (static_cast<size_t>(N_cells) > cell_count.size()) {
     cell_count.resize(N_cells);
     cell_count_sum.resize(N_cells);
   }
@@ -319,7 +307,7 @@ void NEP_Spin_MultiGPU::Domain::resize(int count)
 {
   if (type.size() == size_t(count))
     return;
-  if (type.size() != (count)) {
+  if (type.size() != static_cast<size_t>(count)) {
     type.resize(count);
   }
   if (position.size() != (size_t(count) * 3)) {
@@ -328,7 +316,7 @@ void NEP_Spin_MultiGPU::Domain::resize(int count)
   if (spin.size() != (size_t(count) * 3)) {
     spin.resize(size_t(count) * 3);
   }
-  if (energy.size() != (count)) {
+  if (energy.size() != static_cast<size_t>(count)) {
     energy.resize(count);
   }
   if (force.size() != (size_t(count) * 3)) {
@@ -341,6 +329,32 @@ void NEP_Spin_MultiGPU::Domain::resize(int count)
     virial.resize(size_t(count) * 9);
   }
   potential->resize_domain(count);
+}
+
+void NEP_Spin_MultiGPU::Domain::compute(int gpu, bool repartition, const Box& box)
+{
+  CHECK(gpuSetDevice(gpu));
+  energy.fill(0.0);
+  force.fill(0.0);
+  virial.fill(0.0);
+  mforce.fill(0.0);
+  if (repartition)
+    potential->invalidate_neighbors();
+  Box local_box = box; // Neighbor/box bookkeeping is local to each host worker.
+  potential->compute(size, local_box, type, position, spin, energy, force, virial, mforce);
+  CHECK(gpuDeviceSynchronize());
+}
+
+void NEP_Spin_MultiGPU::Domain::copy_planes(
+  int gpu, const GPU_Vector<double>& src, int planes, int offset, double* dst) const
+{
+  for (int d = 0; d < planes; ++d)
+    transfer(
+      dst + size_t(offset + d) * owned,
+      0,
+      src.data() + size_t(d) * size + first,
+      gpu,
+      size_t(owned) * sizeof(double));
 }
 
 NEP_Spin_MultiGPU::NEP_Spin_MultiGPU(int devices, const char* model, int atoms, int direction)
@@ -376,6 +390,7 @@ NEP_Spin_MultiGPU::~NEP_Spin_MultiGPU()
 }
 
 void NEP_Spin_MultiGPU::compute(
+  const int n,
   Box& box,
   const GPU_Vector<int>& type,
   const GPU_Vector<double>& position,
@@ -386,8 +401,9 @@ void NEP_Spin_MultiGPU::compute(
   GPU_Vector<double>& mforce)
 {
   CHECK(gpuSetDevice(0));
-  const int n = type.size();
-  if (n != atoms_ || position.size() != size_t(n) * 3 || spin.size() != size_t(n) * 3)
+  if (
+    n != atoms_ || type.size() != size_t(n) || position.size() != size_t(n) * 3 ||
+    spin.size() != size_t(n) * 3)
     PRINT_INPUT_ERROR("NEP-Spin multi-GPU atom count mismatch.");
   bool repartition = !partition_valid_ || !std::equal(box.cpu_h, box.cpu_h + 9, partition_box_);
   if (!repartition) {
@@ -472,7 +488,7 @@ void NEP_Spin_MultiGPU::compute(
     CHECK(gpuSetDevice(gpu));
     dom.resize(dom.size);
     CHECK(gpuSetDevice(0));
-    if (packed_type_.size() != (dom.size)) {
+    if (packed_type_.size() != static_cast<size_t>(dom.size)) {
       packed_type_.resize(dom.size);
     }
     if (packed_position_.size() != (size_t(dom.size) * 3)) {
@@ -503,20 +519,8 @@ void NEP_Spin_MultiGPU::compute(
   for (int gpu = 0; gpu < devices_; ++gpu) {
     if (!domains_[gpu]->owned)
       continue;
-    workers.emplace_back(std::async(std::launch::async, [&, gpu] {
-      CHECK(gpuSetDevice(gpu));
-      Domain& dom = *domains_[gpu];
-      dom.energy.fill(0.0);
-      dom.force.fill(0.0);
-      dom.virial.fill(0.0);
-      dom.mforce.fill(0.0);
-      if (repartition)
-        dom.potential->invalidate_neighbors();
-      Box local_box = box; // Neighbor/box bookkeeping is local to each host worker.
-      dom.potential->compute(
-        local_box, dom.type, dom.position, dom.spin, dom.energy, dom.force, dom.virial, dom.mforce);
-      CHECK(gpuDeviceSynchronize());
-    }));
+    workers.emplace_back(std::async(
+      std::launch::async, &Domain::compute, domains_[gpu].get(), gpu, repartition, std::cref(box)));
   }
   for (auto& worker : workers)
     worker.get();
@@ -528,19 +532,10 @@ void NEP_Spin_MultiGPU::compute(
     if (collected_.size() != (size_t(dom.owned) * 16)) {
       collected_.resize(size_t(dom.owned) * 16);
     }
-    auto copy_planes = [&](const GPU_Vector<double>& src, int planes, int offset) {
-      for (int d = 0; d < planes; ++d)
-        transfer(
-          collected_.data() + size_t(offset + d) * dom.owned,
-          0,
-          src.data() + size_t(d) * dom.size + dom.first,
-          gpu,
-          size_t(dom.owned) * sizeof(double));
-    };
-    copy_planes(dom.energy, 1, 0);
-    copy_planes(dom.force, 3, 1);
-    copy_planes(dom.mforce, 3, 4);
-    copy_planes(dom.virial, 9, 7);
+    dom.copy_planes(gpu, dom.energy, 1, 0, collected_.data());
+    dom.copy_planes(gpu, dom.force, 3, 1, collected_.data());
+    dom.copy_planes(gpu, dom.mforce, 3, 4, collected_.data());
+    dom.copy_planes(gpu, dom.virial, 9, 7, collected_.data());
     // Only owner outputs are collected. Every owner's neighbors and their
     // descriptors are complete inside 2*rc; ghost output must never be summed.
     collect_domain<<<(dom.owned + 127) / 128, 128>>>(

@@ -120,24 +120,28 @@ Ensemble_MSST::Ensemble_MSST(const std::vector<std::string>& tokens)
   if (!is_valid_real(tokens[3], &vs))
     PRINT_INPUT_ERROR("Invalid shock velocity value.");
 
+  bool qmass_given = false;
+  bool mu_given = false;
   int i = 4;
   while (i < num_params) {
     if (tokens[i] == "qmass") {
       if (i + 1 >= num_params)
         PRINT_INPUT_ERROR("Missing value for qmass keyword.");
-      if (!is_valid_real(tokens[i + 1], &qmass))
+      if (!is_valid_real(tokens[i + 1], &qmass) || qmass <= 0.0)
         PRINT_INPUT_ERROR("Invalid qmass value.");
+      qmass_given = true;
       i += 2;
     } else if (tokens[i] == "mu") {
       if (i + 1 >= num_params)
         PRINT_INPUT_ERROR("Missing value for mu keyword.");
-      if (!is_valid_real(tokens[i + 1], &mu))
+      if (!is_valid_real(tokens[i + 1], &mu) || mu < 0.0)
         PRINT_INPUT_ERROR("Invalid mu value.");
+      mu_given = true;
       i += 2;
     } else if (tokens[i] == "tscale") {
       if (i + 1 >= num_params)
         PRINT_INPUT_ERROR("Missing value for tscale keyword.");
-      if (!is_valid_real(tokens[i + 1], &tscale))
+      if (!is_valid_real(tokens[i + 1], &tscale) || tscale < 0.0 || tscale >= 1.0)
         PRINT_INPUT_ERROR("Invalid tscale value.");
       i += 2;
     } else if (tokens[i] == "p0") {
@@ -151,7 +155,7 @@ Ensemble_MSST::Ensemble_MSST(const std::vector<std::string>& tokens)
     } else if (tokens[i] == "v0") {
       if (i + 1 >= num_params)
         PRINT_INPUT_ERROR("Missing value for v0 keyword.");
-      if (!is_valid_real(tokens[i + 1], &v0))
+      if (!is_valid_real(tokens[i + 1], &v0) || v0 <= 0.0)
         PRINT_INPUT_ERROR("Invalid v0 value.");
       v0_given = true;
       i += 2;
@@ -165,6 +169,10 @@ Ensemble_MSST::Ensemble_MSST(const std::vector<std::string>& tokens)
     } else {
       PRINT_INPUT_ERROR("Wrong input parameters.");
     }
+  }
+
+  if (!qmass_given || !mu_given) {
+    PRINT_INPUT_ERROR("ensemble msst requires both qmass and mu.");
   }
 
   printf(
@@ -181,14 +189,7 @@ Ensemble_MSST::Ensemble_MSST(const std::vector<std::string>& tokens)
 void Ensemble_MSST::find_thermo(
   const Box& box, const std::vector<Group>& group, const Atom& atom, GPU_Vector<double>& thermo)
 {
-  Ensemble::find_thermo(
-    box.get_volume(),
-    group,
-    atom.mass,
-    atom.potential_per_atom,
-    atom.velocity_per_atom,
-    atom.virial_per_atom,
-    thermo);
+  Ensemble::find_thermo(box.get_volume(), group, atom, thermo);
   thermo.copy_to_host(thermo_cpu.data());
   ke = 1.5 * kB * N * thermo_cpu[0];
   etotal = ke + thermo_cpu[1];
@@ -209,7 +210,7 @@ void Ensemble_MSST::init(
   N = atom.number_of_atoms;
   dthalf = initial_time_step / 2;
   thermo_cpu.resize(thermo.size());
-  gpu_v_backup.resize(atom.cpu_velocity_per_atom.size());
+  gpu_v_backup.resize(atom.velocity_per_atom.size());
   find_thermo(box, group, atom, thermo);
   if (!v0_given)
     v0 = vol;
@@ -220,8 +221,8 @@ void Ensemble_MSST::init(
   printf("    MSST V0: %g A^3, E0: %g eV, P0: %g GPa\n", v0, e0, p0 * PRESSURE_UNIT_CONVERSION);
 
   // compute total mass
-  for (int i = 0; i < atom.cpu_mass.size(); i++)
-    total_mass += atom.cpu_mass[i];
+  for (const double mass : atom.cpu_mass)
+    total_mass += mass;
 
   omega = -sqrt(tscale * total_mass / qmass * ke);
 
@@ -233,6 +234,7 @@ void Ensemble_MSST::init(
 void Ensemble_MSST::get_vsum(const Atom& atom)
 {
   gpu_get_vsum<<<1, 1024>>>(N, atom.velocity_per_atom.data(), gpu_vsum.data());
+  GPU_CHECK_KERNEL
 }
 
 void Ensemble_MSST::remap(const double dilation, Box& box, Atom& atom)
@@ -301,6 +303,7 @@ void Ensemble_MSST::msst_v(Atom& atom)
     gpu_vsum.data(),
     vol,
     dthalf);
+  GPU_CHECK_KERNEL
 }
 
 void Ensemble_MSST::initialize_run(const double time_step, Atom&, Box&, const std::vector<Group>&)
@@ -320,7 +323,7 @@ void Ensemble_MSST::initialize_before_first_step(
 }
 
 void Ensemble_MSST::compute1(
-  const double time_step,
+  const double,
   const int step,
   const int number_of_steps,
   const std::vector<Group>& group,
@@ -332,22 +335,14 @@ void Ensemble_MSST::compute1(
   get_omega();
 
   get_vsum(atom);
-  CHECK(gpuMemcpy(
-    gpu_v_backup.data(),
-    atom.velocity_per_atom.data(),
-    sizeof(double) * gpu_v_backup.size(),
-    gpuMemcpyDeviceToDevice));
+  gpu_v_backup.copy_from_device(atom.velocity_per_atom.data());
 
   // propagate velocity sum 1/2 step by temporarily propagating the velocities
   msst_v(atom);
   get_vsum(atom);
 
   // reset the velocities
-  CHECK(gpuMemcpy(
-    atom.velocity_per_atom.data(),
-    gpu_v_backup.data(),
-    sizeof(double) * gpu_v_backup.size(),
-    gpuMemcpyDeviceToDevice));
+  atom.velocity_per_atom.copy_from_device(gpu_v_backup.data());
 
   // propagate velocities 1/2 step using the new velocity sum
   msst_v(atom);
@@ -379,20 +374,17 @@ void Ensemble_MSST::compute1(
 }
 
 void Ensemble_MSST::compute2(
-  const double time_step,
-  const int step,
-  const int number_of_steps,
+  const double,
+  const int,
+  const int,
   const std::vector<Group>& group,
   Box& box,
   Atom& atom,
   GPU_Vector<double>& thermo,
-  Force& force)
+  Force&)
 {
   get_conserved(box, group, atom, thermo);
   msst_v(atom);
   find_thermo(box, group, atom, thermo);
   get_omega();
-
-  // calculate Lagrangian position of computational cell
-  lagrangian_position -= vs * vol / v0 * time_step;
 }

@@ -97,41 +97,47 @@ static __global__ void gpu_velocity_verlet(
 Ensemble_wall_piston::Ensemble_wall_piston(const std::vector<std::string>& tokens)
 {
   const int num_params = tokens.size();
+  bool vp_given = false;
   int i = 2;
   while (i < num_params) {
     if (tokens[i] == "vp") {
       if (i + 1 >= num_params)
         PRINT_INPUT_ERROR("Missing value for vp keyword.");
-      if (!is_valid_real(tokens[i + 1], &vp))
+      if (!is_valid_real(tokens[i + 1], &vp_))
         PRINT_INPUT_ERROR("Wrong inputs for vp keyword.");
+      vp_given = true;
       i += 2;
     } else if (tokens[i] == "thickness") {
       if (i + 1 >= num_params)
         PRINT_INPUT_ERROR("Missing value for thickness keyword.");
-      if (!is_valid_real(tokens[i + 1], &thickness))
+      if (!is_valid_real(tokens[i + 1], &thickness_))
         PRINT_INPUT_ERROR("Wrong inputs for thickness keyword.");
       i += 2;
     } else {
       PRINT_INPUT_ERROR("Unknown keyword.");
     }
   }
-  vp = vp / 100 * TIME_UNIT_CONVERSION;
-  printf("Piston velocity: %f km/s.\n", vp);
-  printf("The thickness of fixed wall: %f Ang.\n", thickness);
+  if (!vp_given) {
+    PRINT_INPUT_ERROR("Missing piston velocity vp.");
+  }
+  printf("Piston velocity: %f km/s.\n", vp_);
+  vp_ = vp_ / 100 * TIME_UNIT_CONVERSION;
+  printf("The thickness of fixed wall: %f Ang.\n", thickness_);
 }
 
 void Ensemble_wall_piston::init(Box& box, Atom& atom)
 {
   int N = atom.number_of_atoms;
-  gpu_left_wall_list.resize(N, false);
-  gpu_right_wall_list.resize(N, false);
+  gpu_left_wall_list_.resize(N, false);
+  gpu_right_wall_list_.resize(N, false);
   gpu_find_wall<<<(N - 1) / 128 + 1, 128>>>(
     N,
-    thickness,
-    box.cpu_h[0] - thickness,
-    gpu_left_wall_list.data(),
-    gpu_right_wall_list.data(),
+    thickness_,
+    box.cpu_h[0] - thickness_,
+    gpu_left_wall_list_.data(),
+    gpu_right_wall_list_.data(),
     atom.position_per_atom.data());
+  GPU_CHECK_KERNEL
 }
 
 void Ensemble_wall_piston::initialize_before_first_step(
@@ -142,58 +148,38 @@ void Ensemble_wall_piston::initialize_before_first_step(
 
 void Ensemble_wall_piston::compute1(
   const double time_step,
-  const int step,
-  const int number_of_steps,
-  const std::vector<Group>& group,
-  Box& box,
+  const int,
+  const int,
+  const std::vector<Group>&,
+  Box&,
   Atom& atoms,
-  GPU_Vector<double>& thermo)
+  GPU_Vector<double>&)
 {
-  find_thermo(
-    box.get_volume(),
-    group,
-    atoms.mass,
-    atoms.potential_per_atom,
-    atoms.velocity_per_atom,
-    atoms.virial_per_atom,
-    thermo);
-  int n = atoms.number_of_atoms;
-  gpu_velocity_verlet<<<(n - 1) / 128 + 1, 128>>>(
-    true,
-    n,
-    vp,
-    gpu_left_wall_list.data(),
-    gpu_right_wall_list.data(),
-    time_step,
-    atoms.mass.data(),
-    atoms.position_per_atom.data(),
-    atoms.position_per_atom.data() + n,
-    atoms.position_per_atom.data() + 2 * n,
-    atoms.velocity_per_atom.data(),
-    atoms.velocity_per_atom.data() + n,
-    atoms.velocity_per_atom.data() + 2 * n,
-    atoms.force_per_atom.data(),
-    atoms.force_per_atom.data() + n,
-    atoms.force_per_atom.data() + 2 * n);
+  propagate(true, time_step, atoms);
 }
 
 void Ensemble_wall_piston::compute2(
   const double time_step,
-  const int step,
-  const int number_of_steps,
-  const std::vector<Group>& group,
-  Box& box,
+  const int,
+  const int,
+  const std::vector<Group>&,
+  Box&,
   Atom& atoms,
-  GPU_Vector<double>& thermo,
-  Force& force)
+  GPU_Vector<double>&,
+  Force&)
 {
-  int n = atoms.number_of_atoms;
+  propagate(false, time_step, atoms);
+}
+
+void Ensemble_wall_piston::propagate(bool first_step, double time_step, Atom& atoms)
+{
+  const int n = atoms.number_of_atoms;
   gpu_velocity_verlet<<<(n - 1) / 128 + 1, 128>>>(
-    false,
+    first_step,
     n,
-    vp,
-    gpu_left_wall_list.data(),
-    gpu_right_wall_list.data(),
+    vp_,
+    gpu_left_wall_list_.data(),
+    gpu_right_wall_list_.data(),
     time_step,
     atoms.mass.data(),
     atoms.position_per_atom.data(),
@@ -205,4 +191,5 @@ void Ensemble_wall_piston::compute2(
     atoms.force_per_atom.data(),
     atoms.force_per_atom.data() + n,
     atoms.force_per_atom.data() + 2 * n);
+  GPU_CHECK_KERNEL
 }

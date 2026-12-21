@@ -14,7 +14,7 @@
 */
 
 #pragma once
-#include "force/neighbor.cuh"
+#include "force/nep/nep_neighbor.cuh"
 #include "model/box.cuh"
 #include "utilities/common.cuh"
 #include "utilities/gpu_vector.cuh"
@@ -29,6 +29,7 @@ public:
     float rc_radial[NUM_ELEMENTS];
     float rc_angular[NUM_ELEMENTS];
     int MN_radial = 200;
+    int smooth_cutoff = 1;
     int MN_angular = 100;
     int n_max_radial = 0;
     int n_max_angular = 0;
@@ -57,16 +58,8 @@ public:
     const float* w1[NUM_ELEMENTS];
     const float* b1;
     const float* c_type_pair;
-    const float* w0_pol[10];
-    const float* b0_pol[10];
-    const float* w1_pol[10];
-    const float* b1_pol;
+    int pol_offset = 0;
     const float* q_scaler;
-  };
-
-  struct ExpandedBox {
-    int num_cells[3];
-    float h[18];
   };
 
   NEP_Response(const char* file_potential, const Atom& atom);
@@ -74,6 +67,7 @@ public:
   bool is_polarizability() const;
 
   const GPU_Vector<double>& compute(Box& box, const GPU_Vector<double>& position);
+  void sum(Box& box, const GPU_Vector<double>& position, double* total);
 
 private:
   struct Data {
@@ -99,12 +93,14 @@ private:
 
   ParaMB paramb_;
   ANN annmb_;
-  ExpandedBox ebox_;
-  Neighbor neighbor_;
+  NEP_Expanded_Box ebox_;
+  NeighborManager neighbor_;
+  GPU_Vector<NEP_Neighbor_Error> neighbor_error_;
   GPU_Vector<int> type_;
   GPU_Vector<double> potential_per_atom_;
   GPU_Vector<double> force_per_atom_;
   GPU_Vector<double> virial_per_atom_;
+  GPU_Vector<double> sum_;
   int model_type_ = 0; // 1=dipole, 2=polarizability
   int num_atoms_ = 0;
 

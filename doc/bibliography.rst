@@ -118,12 +118,6 @@ Bibliography
    | Phys. Rev. B **99**, 064308 (2019)
    | DOI: `10.1103/PhysRevB.99.064308 <https://doi.org/10.1103/PhysRevB.99.064308>`_
 
-.. [Fan2020]
-   | Zheyong Fan, Yanzhou Wang, Xiaokun Gu, Ping Qian, Yanjing Su, and Tapio Ala-Nissila
-   | *A minimal Tersoff potential for diamond silicon with improved descriptions of elastic and phonon transport properties*
-   | J. Phys.: Condens. Matter **32**, 135901 (2020)
-   | DOI: `10.1088/1361-648X/ab5c5f <https://doi.org/10.1088/1361-648X/ab5c5f>`_
-
 .. [Fan2021]
    | Zheyong Fan, Zezhu Zeng, Cunzhi Zhang, Yanzhou Wang, Keke Song, Haikuan Dong, Yue Chen, and Tapio Ala-Nissila
    | *Neuroevolution machine learning potentials: Combining high accuracy and low cost in atomistic simulations and application to heat transport*
@@ -232,6 +226,12 @@ Bibliography
    | *Phase stability in the Fe–Ni system: Investigation by first-principles calculations and atomistic simulations*
    | Acta Materialia **53**, 4029 (2005)
    | DOI: `10.1016/j.actamat.2005.05.001 <https://doi.org/10.1016/j.actamat.2005.05.001>`
+
+.. [MoeiniArdakani2021]
+   | S. Sina Moeini-Ardakani, S. Mohadeseh Taheri-Mousavi, and Ju Li
+   | *Highly efficient parallel grand canonical simulations of interstitial-driven diffusion-deformation processes*
+   | Modelling Simul. Mater. Sci. Eng. **29**, 055018 (2021)
+   | DOI: `10.1088/1361-651X/ac01b9 <https://doi.org/10.1088/1361-651X/ac01b9>`_
 
 .. [Parrinello1981]
    | M. Parrinello and A. Rahman
@@ -357,6 +357,12 @@ Bibliography
    | *Latent Ewald summation for machine learning of long-range interactions*
    | npj Computational Materials **11**, 80 (2025)
    | DOI: `10.1038/s41524-025-01577-7 <https://doi.org/10.1038/s41524-025-01577-7>`_
+
+.. [Yeh1999]
+   | In-Chul Yeh and Max L. Berkowitz
+   | *Ewald summation for systems with slab geometry*
+   | J. Chem. Phys. **111**, 3155-3162 (1999)
+   | DOI: `10.1063/1.479595 <https://doi.org/10.1063/1.479595>`_
 
 .. [Podryabinkin2023]
    | Evgeny Podryabinkin, Kamil Garifullin, Alexander Shapeev, and Ivan Novikov

@@ -14,18 +14,9 @@
 */
 
 #pragma once
-#include "integrate/ensemble_lan.cuh"
-#include "integrate/langevin_utilities.cuh"
-#include "model/box.cuh"
-#include "utilities/common.cuh"
-#include "utilities/error.cuh"
-#include "utilities/read_file.cuh"
-#include <map>
-#include <math.h>
-#include <string>
-#include <vector>
+#include "ensemble_ti.cuh"
 
-class Ensemble_TI_Spring : public Ensemble_LAN
+class Ensemble_TI_Spring : public Ensemble_TI_Base
 {
 public:
   Ensemble_TI_Spring(const std::vector<std::string>& tokens);
@@ -53,10 +44,8 @@ public:
 
   void find_thermo(
     const Box& box, const std::vector<Group>& group, const Atom& atom, GPU_Vector<double>& thermo);
-  double get_espring_sum(const int number_of_atoms);
-  void add_spring_force(const Box& box, Atom& atom);
   void init(const int number_of_steps, const Atom& atom, const GPU_Vector<double>& thermo);
-  void find_lambda(
+  bool find_lambda(
     const int step,
     const Box& box,
     const std::vector<Group>& group,
@@ -66,24 +55,17 @@ public:
   double dswitch_func(double t);
 
 protected:
-  FILE* output_file = nullptr;
-  double lambda = 0, dlambda = 0;
-  int t_equil = -1, t_switch = -1;
-  double pe, espring;
+  FILE* output_file_ = nullptr;
+  double dlambda_ = 0;
+  int t_equil_ = -1, t_switch_ = -1;
+  double pe_, espring_;
   // this is the actual pressure, which may cause problems due to its fluctuation
-  double pressure, avg_pressure = 0, V;
+  double pressure_, avg_pressure_ = 0, V_;
   // so I use the input pressure.
-  double target_pressure = 0;
-  double E_diff = 0, E_Ein = 0;
-  bool auto_k = true;
-  bool auto_switch = true;
-  // spring constants
-  std::map<std::string, double> spring_map;
-  GPU_Vector<double> gpu_k;
-  std::vector<double> cpu_k;
-  GPU_Vector<double> gpu_espring;
-  GPU_Vector<double> position_0;
-  std::vector<double> thermo_cpu;
+  double target_pressure_ = 0;
+  double E_diff_ = 0, E_Ein_ = 0;
+  bool auto_k_ = true;
+  bool auto_switch_ = true;
 
 private:
   void close_output_file(const bool print_message);

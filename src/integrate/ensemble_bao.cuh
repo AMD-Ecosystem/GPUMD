@@ -27,7 +27,6 @@ class Ensemble_BAO : public Ensemble
 {
 public:
   Ensemble_BAO(const std::vector<std::string>& tokens);
-  Ensemble_BAO(EnsembleType, int, int, int, int, int, int, double, double, double);
 
   double get_temperature1() const;
   double get_temperature2() const;
@@ -54,37 +53,11 @@ public:
     GPU_Vector<double>& thermo,
     Force& force) override;
 
-protected:
-  int N_source, N_sink, offset_source, offset_sink;
-  double c1, c2, c2_source, c2_sink;
-  GPU_Vector<gpurandState> curand_states;
-  GPU_Vector<gpurandState> curand_states_source;
-  GPU_Vector<gpurandState> curand_states_sink;
-
-  void operator_A(
-    const double time_step,
-    const std::vector<Group>& group,
-    const GPU_Vector<double>& mass,
-    const GPU_Vector<double>& force_per_atom,
-    GPU_Vector<double>& position_per_atom,
-    GPU_Vector<double>& velocity_per_atom);
-
-  void operator_B(
-    const double time_step,
-    const std::vector<Group>& group,
-    const GPU_Vector<double>& mass,
-    const GPU_Vector<double>& force_per_atom,
-    GPU_Vector<double>& position_per_atom,
-    GPU_Vector<double>& velocity_per_atom);
+private:
+  double c1_, c2_;
+  GPU_Vector<gpurandState> curand_states_;
 
   void integrate_nvt_lan(const GPU_Vector<double>& mass, GPU_Vector<double>& velocity_per_atom);
-
-  void integrate_heat_lan(
-    const std::vector<Group>& group,
-    const GPU_Vector<double>& mass,
-    GPU_Vector<double>& velocity_per_atom);
-
-private:
   void parse(const std::vector<std::string>& tokens);
 
   double temperature1_ = 0.0;

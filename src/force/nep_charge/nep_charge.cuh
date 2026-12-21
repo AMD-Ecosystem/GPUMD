@@ -16,7 +16,9 @@
 #pragma once
 #include "force/dftd3/dftd3.cuh"
 #include "force/ewald.cuh"
-#include "force/neighbor.cuh"
+#include "force/nep/nep_neighbor.cuh"
+#include "force/nep_charge/data.cuh"
+#include "force/nep_slab.cuh"
 #include "force/potential.cuh"
 #include "force/pppm.cuh"
 #include "utilities/common.cuh"
@@ -24,47 +26,18 @@
 
 class RunInput;
 
-struct NEP_Charge_Data {
-  GPU_Vector<float> f12x; // 3-body or manybody partial forces
-  GPU_Vector<float> f12y; // 3-body or manybody partial forces
-  GPU_Vector<float> f12z; // 3-body or manybody partial forces
-  GPU_Vector<float> Fp;
-  GPU_Vector<float> sum_fxyz;
-  GPU_Vector<double> energy_reference;
-  GPU_Vector<int> NN_radial;    // radial neighbor list
-  GPU_Vector<int> NL_radial;    // radial neighbor list
-  GPU_Vector<int> NN_angular;   // angular neighbor list
-  GPU_Vector<int> NL_angular;   // angular neighbor list
-  GPU_Vector<float> parameters; // parameters to be optimized
-  std::vector<int> cpu_NN_radial;
-  std::vector<int> cpu_NN_angular;
-  GPU_Vector<float> kx;
-  GPU_Vector<float> ky;
-  GPU_Vector<float> kz;
-  GPU_Vector<float> G;
-  GPU_Vector<float> S_real;
-  GPU_Vector<float> S_imag;
-  GPU_Vector<float> D_real;
-  GPU_Vector<float> charge;
-  GPU_Vector<float> charge_derivative;
-  GPU_Vector<float> bec; // BEC
-};
-
 class NEP_Charge : public Potential
 {
 public:
-  using Potential::compute;
-
   NEP_Charge_Data nep_data;
 
   struct ParaMB {
     int charge_mode = 0;
+    int smooth_cutoff = 1;
     bool use_typewise_cutoff_zbl = false;
     float typewise_cutoff_zbl_factor = 0.0f;
-    float rc_radial = 0.0f;     // radial cutoff
-    float rc_angular = 0.0f;    // angular cutoff
-    float rcinv_radial = 0.0f;  // inverse of the radial cutoff
-    float rcinv_angular = 0.0f; // inverse of the angular cutoff
+    float rc_radial = 0.0f;  // radial cutoff
+    float rc_angular = 0.0f; // angular cutoff
     int MN_radial = 200;
     int MN_angular = 100;
     int n_max_radial = 0;  // n_radial = 0, 1, 2, ..., n_max_radial
@@ -107,11 +80,6 @@ public:
     int atomic_numbers[NUM_ELEMENTS];
   };
 
-  struct ExpandedBox {
-    int num_cells[3];
-    float h[18];
-  };
-
   struct Small_Box_Data {
     GPU_Vector<int> NN_radial;
     GPU_Vector<int> NL_radial;
@@ -121,45 +89,44 @@ public:
   } small_box_data;
 
   struct Charge_Para {
-    int num_kpoints_max = 1;
     float alpha = 0.5f; // 1 / (2 Angstrom)
     float two_alpha_over_sqrt_pi = 0.564189583547756f;
-    float A;
-    float B;
   };
 
   NEP_Charge(const char* file_potential, const int num_atoms, const RunInput& run_input);
   virtual ~NEP_Charge(void);
-  virtual void compute(
+  void compute(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
     GPU_Vector<double>& potential,
     GPU_Vector<double>& force,
-    GPU_Vector<double>& virial);
-
-  const GPU_Vector<int>& get_NN_radial_ptr();
-
-  const GPU_Vector<int>& get_NL_radial_ptr();
+    GPU_Vector<double>& virial,
+    const std::vector<Group>&,
+    const float) override;
 
   GPU_Vector<float>& get_charge_reference();
 
   GPU_Vector<float>& get_bec_reference();
 
 private:
-  ParaMB paramb;
-  ANN annmb;
-  ZBL zbl;
-  ExpandedBox ebox;
-  DFTD3 dftd3;
-  Charge_Para charge_para;
-  Ewald ewald;
-  PPPM pppm;
-  NeighborManager neighbor_manager;
+  ParaMB paramb_;
+  ANN annmb_;
+  ZBL zbl_;
+  NEP_Expanded_Box ebox_;
+  DFTD3 dftd3_;
+  Charge_Para charge_para_;
+  Ewald ewald_;
+  PPPM pppm_;
+  NeighborManager neighbor_manager_;
+  GPU_Vector<NEP_Neighbor_Error> neighbor_error_;
+  NEP_Slab slab_;
 
   void update_potential(float* parameters, ANN& ann);
 
   void compute_small_box(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
@@ -168,6 +135,7 @@ private:
     GPU_Vector<double>& virial);
 
   void compute_large_box(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
@@ -175,13 +143,11 @@ private:
     GPU_Vector<double>& force,
     GPU_Vector<double>& virial);
 
-  void find_k_and_G(const double* box);
-
-  bool need_bec = false;
+  bool need_bec_ = false;
   void check_need_bec(const RunInput& run_input);
-  bool use_pppm = true; // use PPPM by default
-  double pppm_spacing;
+  bool use_pppm_ = true; // use PPPM by default
+  double pppm_spacing_;
   void check_ewald_pppm(const RunInput& run_input);
-  bool has_dftd3 = false;
+  bool has_dftd3_ = false;
   void initialize_dftd3(const RunInput& run_input);
 };

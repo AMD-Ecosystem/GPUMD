@@ -24,7 +24,6 @@
 #include "utilities/common.cuh"
 #include "utilities/gpu_vector.cuh"
 #include <memory>
-class Dataset;
 
 struct NEP_VDW_Data {
   GPU_Vector<float> descriptors; // descriptors
@@ -52,6 +51,7 @@ public:
     float rc_radial[NUM_ELEMENTS];  // radial cutoff
     float rc_angular[NUM_ELEMENTS]; // angular cutoff
     float c6_ref_sqrt[NUM_ELEMENTS];
+    int smooth_cutoff = 1;
     int basis_size_radial = 0;
     int basis_size_angular = 0;
     int n_max_radial = 0;  // n_radial = 0, 1, 2, ..., n_max_radial
@@ -91,7 +91,7 @@ public:
   void print_training_header() override;
   void report_error(const TrainingReport& report) override;
   void predict(float* parameters) override;
-  Parameters& get_parameters() override { return *model_parameters; }
+  Parameters& get_parameters() override { return *model_parameters_; }
 
   void initialize_parameters(
     std::mt19937& rng, std::vector<float>& mu, std::vector<float>& sigma) override;
@@ -110,23 +110,23 @@ private:
     std::vector<Dataset>& dataset,
     bool calculate_q_scaler,
     int deviceCount);
-  std::unique_ptr<NEP_Energy_Parameters> model_parameters;
-  std::unique_ptr<NEP_Training> training;
-  NEP_Energy_Loss energy_loss;
-  EnergyDifference energy_difference;
-  NEP_Neighbor neighbor[16];
-  ParaMB paramb;
-  ANN annmb[16];
-  NEP_VDW_Data nep_data[16];
-  NEP_ZBL zbl;
-  VDW_Para vdw_para;
+  std::unique_ptr<NEP_Energy_Parameters> model_parameters_;
+  std::unique_ptr<NEP_Training> training_;
+  NEP_Energy_Loss energy_loss_;
+  EnergyDifference energy_difference_;
+  NEP_Neighbor neighbor_[16];
+  ParaMB paramb_;
+  ANN annmb_[16];
+  NEP_VDW_Data nep_data_[16];
+  NEP_ZBL zbl_;
+  VDW_Para vdw_para_;
 
   struct Compiled_Kernel {
     NEP_Compile library;
     NEP_Compiled_Kernels common;
-    using AnnChargeFunction = int (*)(
+    using AnnChargeFunction = void (*)(
       int, const int*, const float*, const float*, const float*, double*, float*, float*, float*);
-    AnnChargeFunction ann_vdw_ = nullptr;
+    NEP_Compiled_Function<AnnChargeFunction> ann_vdw_;
     bool valid = false;
     explicit Compiled_Kernel(const NEP_Compile_Config& config);
     bool is_valid() const { return valid; }

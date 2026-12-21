@@ -29,7 +29,6 @@ Major contributors:
 #include "utilities/gpu_macro.cuh"
 #include "utilities/gpu_vector.cuh"
 #include "utilities/read_file.cuh"
-#include <cstring>
 
 Dump_Thermo::Dump_Thermo(const std::vector<std::string>& tokens)
 {
@@ -101,13 +100,13 @@ void write_thermo_row(
 }
 
 void Dump_Thermo::pre_run(
-  const int number_of_steps,
+  const int,
   const double time_step,
   Integrate& integrate,
-  std::vector<Group>& group,
+  std::vector<Group>&,
   Atom& atom,
-  Box& box,
-  Force& force)
+  Box&,
+  Force&)
 {
   fid_ = my_fopen("thermo.out", "a");
   fprintf(fid_, "# dump_thermo %d\n", dump_interval_);
@@ -124,18 +123,15 @@ void Dump_Thermo::pre_run(
 }
 
 void Dump_Thermo::end_of_step(
-  const int number_of_steps,
-  int step,
-  const int fixed_group,
-  const int move_group,
-  const double global_time,
-  const double temperature_target,
+  const int,
+  const int step,
+  const double,
   Integrate& integrate,
-  Box& box,
   std::vector<Group>& group,
-  GPU_Vector<double>& gpu_thermo,
   Atom& atom,
-  Force& force)
+  Box& box,
+  GPU_Vector<double>& gpu_thermo,
+  Force&)
 {
   if ((step + 1) % dump_interval_ != 0)
     return;
@@ -149,13 +145,4 @@ void Dump_Thermo::end_of_step(
     box);
 }
 
-void Dump_Thermo::post_run(
-  Atom& atom,
-  Box& box,
-  Integrate& integrate,
-  const int number_of_steps,
-  const double time_step,
-  const double temperature)
-{
-  fclose(fid_);
-}
+void Dump_Thermo::post_run(const int, const double, Integrate&, Atom&, Box&) { fclose(fid_); }

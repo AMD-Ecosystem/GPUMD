@@ -26,6 +26,7 @@ For an ordinary MD simulation:
 
 1. If needed, use :ref:`replicate <kw_replicate>` before loading a potential.
 2. Load the interaction model with :ref:`potential <kw_potential>`.
+   To combine several NEP models, follow the ``potential`` commands with :ref:`potential_mode <kw_potential_mode>`.
 3. If needed, relax the structure with :ref:`minimize <kw_minimize>`.
 4. Set the initial temperature with :ref:`velocity <kw_velocity>` if ``model.xyz`` does not supply velocities.
    The default is 300 K. If velocities are supplied, GPUMD uses them and ignores this initial-temperature setting.
@@ -37,7 +38,7 @@ The atomic positions, velocities, and cell continue from the preceding run; see 
 To continue from a saved configuration in a new simulation, see :ref:`restart.xyz <restart_xyz>`.
 
 Static calculations such as :ref:`cohesive-energy curves <kw_compute_cohesive>`, :ref:`elastic constants <kw_compute_elastic>`, :ref:`phonon dispersions <kw_compute_phonon>`, and :ref:`analytic Cartesian Hessians <kw_compute_hessian>` execute when their commands are read, after the potential has been loaded.
-For calculations with several NEP models, see :ref:`dump_observer <kw_dump_observer>`.
+For a trajectory driven by one NEP model, specify any auxiliary models directly in :ref:`active <kw_active>` or :ref:`dump_observer <kw_dump_observer>`.
 
 Replica dynamics use :ref:`multi_replica <kw_multi_replica>`, a :ref:`restricted command set <replica_input_parameters>`, and a single final ``run`` command.
 See the :ref:`replica input example <replica_run_in>`.
@@ -76,6 +77,10 @@ Simulation setup
      - Set the initial velocities
      - Yes
      - N/A
+   * - :ref:`velocity_ramp <kw_velocity_ramp>`
+     - Add a linear velocity profile once
+     - Yes
+     - N/A
    * - :ref:`correct_velocity <kw_correct_velocity>`
      - Remove linear and angular momenta at regular intervals
      - No
@@ -84,6 +89,10 @@ Simulation setup
      - Set up the interaction model
      - Yes
      - N/A
+   * - :ref:`potential_mode <kw_potential_mode>`
+     - Sum or average the energies, forces and virials of several NEP models
+     - Yes
+     - Yes
    * - :ref:`dftd3 <kw_dftd3>`
      - Add the DFT-D3 dispersion correction to the NEP model
      - Yes
@@ -191,6 +200,10 @@ Actions
      - Compute time-averaged quantities in dynamic spatial bins
      - No
      - No
+   * - :ref:`compute_react_count <kw_compute_react_count>`
+     - Compute transient-bond species, bond, coordination, and reaction-event statistics
+     - No
+     - No
    * - :ref:`compute_adf <kw_compute_adf>`
      - Compute the angular distribution function (:term:`ADF`)
      - No
@@ -243,6 +256,10 @@ Actions
      - Compute Steinhardt bond-orientational order parameters
      - No
      - No
+   * - :ref:`compute_cluster <kw_compute_cluster>`
+     - Compute geometric cluster connectivity and size statistics
+     - No
+     - No
    * - :ref:`compute_hessian <kw_compute_hessian>`
      - Compute an analytic Cartesian Hessian
      - Yes
@@ -269,6 +286,10 @@ Actions
      - No
    * - :ref:`compute_sro <kw_compute_sro>`
      - Compute the Warren-Cowley short-range order parameters
+     - No
+     - No
+   * - :ref:`compute_cna <kw_compute_cna>`
+     - Compute crystal structure counts using Common Neighbor Analysis
      - No
      - No
    * - :ref:`compute_xrd <kw_compute_xrd>`
@@ -299,7 +320,7 @@ Output
      - Exec.
      - Prop.
    * - :ref:`active <kw_active>`
-     - Run on-the-fly active learning, saving structures that exceeds a set threshold maximum force uncertainty over all specified NEP potentials.
+     - Select structures for active learning using the force uncertainty of the main and auxiliary NEP models
      - No
      - No
    * - :ref:`dump_beads <kw_dump_beads>`
@@ -311,7 +332,7 @@ Output
      - No
      - No
    * - :ref:`dump_observer <kw_dump_observer>`
-     - Write positions and other quantities for each of the observing NEP potentials, or the average of them, in the extended XYZ format.
+     - Write thermodynamic and atomistic quantities separately for the main and any auxiliary NEP models
      - No
      - No
    * - :ref:`dump_polarizability <kw_dump_polarizability>`

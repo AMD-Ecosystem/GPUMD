@@ -28,7 +28,6 @@ Major contributors:
 #include "utilities/gpu_macro.cuh"
 #include "utilities/gpu_vector.cuh"
 #include "utilities/read_file.cuh"
-#include <cstring>
 
 Dump_Beads::Dump_Beads(const std::vector<std::string>& tokens)
 {
@@ -75,13 +74,7 @@ void Dump_Beads::parse(const std::vector<std::string>& tokens)
 }
 
 void Dump_Beads::pre_run(
-  const int number_of_steps,
-  const double time_step,
-  Integrate& integrate,
-  std::vector<Group>& group,
-  Atom& atom,
-  Box& box,
-  Force& force)
+  const int, const double, Integrate&, std::vector<Group>&, Atom& atom, Box&, Force&)
 {
   if (dump_) {
     if (atom.number_of_beads == 0) {
@@ -141,18 +134,15 @@ void Dump_Beads::output_line2(FILE* fid, const double time, const Box& box)
 }
 
 void Dump_Beads::end_of_step(
-  const int number_of_steps,
-  int step,
-  const int fixed_group,
-  const int move_group,
+  const int,
+  const int step,
   const double global_time,
-  const double temperature,
-  Integrate& integrate,
-  Box& box,
-  std::vector<Group>& group,
-  GPU_Vector<double>& thermo,
+  Integrate&,
+  std::vector<Group>&,
   Atom& atom,
-  Force& force)
+  Box& box,
+  GPU_Vector<double>&,
+  Force&)
 {
   if (!dump_)
     return;
@@ -179,7 +169,7 @@ void Dump_Beads::end_of_step(
 
     // other lines
     for (int n = 0; n < num_atoms_total; n++) {
-      fprintf(fid_[k], "%s", atom.cpu_atom_symbol[n].c_str());
+      fprintf(fid_[k], "%s", atom.get_symbol(n).c_str());
       for (int d = 0; d < 3; ++d) {
         fprintf(fid_[k], " %.8f", cpu_position_[n + num_atoms_total * d]);
       }
@@ -201,13 +191,7 @@ void Dump_Beads::end_of_step(
   }
 }
 
-void Dump_Beads::post_run(
-  Atom& atom,
-  Box& box,
-  Integrate& integrate,
-  const int number_of_steps,
-  const double time_step,
-  const double temperature)
+void Dump_Beads::post_run(const int, const double, Integrate&, Atom&, Box&)
 {
   if (dump_) {
     for (int k = 0; k < number_of_beads_; ++k) {

@@ -23,9 +23,6 @@
 #include <string>
 #include <vector>
 
-class Group;
-class Atom;
-
 class AngularRDF : public Action
 {
 public:
@@ -48,68 +45,60 @@ public:
 
   AngularRDF(const std::vector<std::string>& tokens, Box& box, const int number_of_types);
 
-  virtual void pre_run(
+  void pre_run(
     const int number_of_steps,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void end_of_step(
+  void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
-    Atom& atom,
-    Force& force);
-
-  virtual void post_run(
     Atom& atom,
     Box& box,
-    Integrate& integrate,
+    GPU_Vector<double>& thermo,
+    Force& force) override;
+
+  void post_run(
     const int number_of_steps,
     const double time_step,
-    const double temperature);
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
 
   void parse(const std::vector<std::string>& tokens, Box& box, const int number_of_types);
 
 private:
   int num_atoms_;
-  int rdf_atom_count = 1;
+  int rdf_atom_count_ = 1;
   int rdf_N_;
   int num_repeat_ = 0;
 
-  std::vector<int> atom_id1_typesize;
-  std::vector<int> atom_id2_typesize;
+  std::vector<int> atom_id1_typesize_;
+  std::vector<int> atom_id2_typesize_;
 
-  std::vector<double> density1;
-  std::vector<double> density2;
+  std::vector<double> density1_;
+  std::vector<double> density2_;
 
   std::vector<double> rdf_;
 
   GPU_Vector<double> rdf_g_;
-  GPU_Vector<double> radial_;
-  GPU_Vector<double> theta_;
   GPU_Exclusive_Scan cell_scan_;
-  GPU_Vector<int> cell_count;
-  GPU_Vector<int> cell_count_sum;
-  GPU_Vector<int> cell_contents;
+  GPU_Vector<int> cell_count_;
+  GPU_Vector<int> cell_count_sum_;
+  GPU_Vector<int> cell_contents_;
 
   // Core function to calculate angular-dependent RDF
   void find_angular_rdf(
-    const int bead,           // PIMD bead index
-    const int rdf_atom_count, // Number of atom pairs
-    const int rdf_atom_,      // Current atom pair index
-    int* atom_id1_,           // Array of first atom type IDs
-    int* atom_id2_,           // Array of second atom type IDs
+    const int rdf_atom_, // Current atom pair index
+    int* atom_id1_,      // Array of first atom type IDs
+    int* atom_id2_,      // Array of second atom type IDs
     std::vector<int>& atom_id1_typesize,
     std::vector<int>& atom_id2_typesize,
     std::vector<double>& density1,
@@ -125,8 +114,6 @@ private:
     int num_bins_1,
     int num_bins_2,
     const double rc_inv_cell_list, // Inverse of cell list cutoff
-    GPU_Vector<double>& radial_,   // Radial distance array
-    GPU_Vector<double>& theta_,    // Angular distance array
     GPU_Vector<double>& rdf_g_,    // RDF results
     const int rdf_r_bins_,         // Number of radial bins
     const int rdf_theta_bins_,     // Number of angular bins

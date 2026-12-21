@@ -20,7 +20,7 @@ Major contributors:
 ------------------------------------------------------------------------------*/
 
 #include "replicate.cuh"
-#include "utilities/gpu_macro.cuh"
+#include <utility>
 
 void parse_replicate(const std::vector<std::string>& tokens, int r[3])
 {
@@ -44,22 +44,17 @@ void Replicate(const int r[3], Box& box, Atom& atoms, std::vector<Group>& groups
   int n = atoms.number_of_atoms;
   int N = n * r[0] * r[1] * r[2];
 
-  std::vector<Group> new_groups;
-  new_groups.resize(groups.size());
-  for (int m = 0; m < groups.size(); m++) {
-    new_groups[m].number = groups[m].number;
-    new_groups[m].cpu_label.resize(N);
+  std::vector<std::vector<int>> new_labels(groups.size());
+  const int num_grouping_methods = static_cast<int>(groups.size());
+  for (int m = 0; m < num_grouping_methods; m++) {
+    new_labels[m].resize(N);
   }
 
-  new_atoms.number_of_atoms = N;
   new_atoms.cpu_type.resize(N);
   new_atoms.cpu_mass.resize(N);
   new_atoms.cpu_charge.resize(N);
-  new_atoms.cpu_atom_symbol.resize(N);
   new_atoms.cpu_position_per_atom.resize(N * 3);
   new_atoms.cpu_velocity_per_atom.resize(N * 3);
-  new_atoms.has_spin = atoms.has_spin;
-  new_atoms.spin_velocity_initialized = atoms.spin_velocity_initialized;
   if (atoms.has_spin) {
     new_atoms.cpu_spin_per_atom.resize(N * 3);
     new_atoms.cpu_spin_velocity_per_atom.resize(N * 3);
@@ -72,9 +67,8 @@ void Replicate(const int r[3], Box& box, Atom& atoms, std::vector<Group>& groups
           new_atoms.cpu_type[cur] = atoms.cpu_type[nn];
           new_atoms.cpu_mass[cur] = atoms.cpu_mass[nn];
           new_atoms.cpu_charge[cur] = atoms.cpu_charge[nn];
-          new_atoms.cpu_atom_symbol[cur] = atoms.cpu_atom_symbol[nn];
-          for (int m = 0; m < groups.size(); m++)
-            new_groups[m].cpu_label[cur] = groups[m].cpu_label[nn];
+          for (int m = 0; m < num_grouping_methods; m++)
+            new_labels[m][cur] = groups[m].cpu_label[nn];
           for (int d = 0; d < 3; d++) {
             new_atoms.cpu_position_per_atom[cur + d * N] = atoms.cpu_position_per_atom[nn + d * n];
             new_atoms.cpu_position_per_atom[cur + d * N] +=
@@ -98,42 +92,25 @@ void Replicate(const int r[3], Box& box, Atom& atoms, std::vector<Group>& groups
     box.cpu_h[i] *= r[direction];
   }
   box.get_inverse();
-  // copy to old
-  for (int m = 0; m < groups.size(); m++) {
-    groups[m].number = new_groups[m].number;
-    groups[m].cpu_label.assign(new_groups[m].cpu_label.begin(), new_groups[m].cpu_label.end());
-    groups[m].find_size(N, m);
-    groups[m].find_contents(N);
+  // transfer replicated data
+  for (int m = 0; m < num_grouping_methods; m++) {
+    groups[m].cpu_label = std::move(new_labels[m]);
+    groups[m].update();
+    groups[m].print_size(m);
   }
   atoms.number_of_atoms = N;
-  atoms.cpu_type.assign(new_atoms.cpu_type.begin(), new_atoms.cpu_type.end());
-  atoms.cpu_mass.assign(new_atoms.cpu_mass.begin(), new_atoms.cpu_mass.end());
-  atoms.cpu_charge.assign(new_atoms.cpu_charge.begin(), new_atoms.cpu_charge.end());
-  atoms.cpu_atom_symbol.assign(new_atoms.cpu_atom_symbol.begin(), new_atoms.cpu_atom_symbol.end());
-  atoms.cpu_position_per_atom.assign(
-    new_atoms.cpu_position_per_atom.begin(), new_atoms.cpu_position_per_atom.end());
-  atoms.cpu_velocity_per_atom.assign(
-    new_atoms.cpu_velocity_per_atom.begin(), new_atoms.cpu_velocity_per_atom.end());
-  atoms.has_spin = new_atoms.has_spin;
-  atoms.spin_velocity_initialized = new_atoms.spin_velocity_initialized;
-  atoms.cpu_spin_per_atom.assign(
-    new_atoms.cpu_spin_per_atom.begin(), new_atoms.cpu_spin_per_atom.end());
-  atoms.cpu_spin_velocity_per_atom.assign(
-    new_atoms.cpu_spin_velocity_per_atom.begin(), new_atoms.cpu_spin_velocity_per_atom.end());
-  for (int& i : atoms.cpu_type_size)
-    i = i * r[0] * r[1] * r[2];
+  atoms.cpu_type = std::move(new_atoms.cpu_type);
+  atoms.cpu_mass = std::move(new_atoms.cpu_mass);
+  atoms.cpu_charge = std::move(new_atoms.cpu_charge);
+  atoms.cpu_position_per_atom = std::move(new_atoms.cpu_position_per_atom);
+  atoms.cpu_velocity_per_atom = std::move(new_atoms.cpu_velocity_per_atom);
+  atoms.cpu_spin_per_atom = std::move(new_atoms.cpu_spin_per_atom);
+  atoms.cpu_spin_velocity_per_atom = std::move(new_atoms.cpu_spin_velocity_per_atom);
+  atoms.update_type_size();
 
   print_line_1();
   printf("Replicate cell by %d * %d * %d.\n", r[0], r[1], r[2]);
   printf("Number of atoms is %d.\n", atoms.number_of_atoms);
-  int number_of_types = atoms.cpu_type_size.size();
-  if (number_of_types == 1) {
-    printf("There is only one atom type.\n");
-  } else {
-    printf("There are %d atom types.\n", number_of_types);
-  }
-  for (int m = 0; m < number_of_types; m++) {
-    printf("    %d atoms of type %d.\n", atoms.cpu_type_size[m], m);
-  }
+  atoms.print_type_size();
   print_line_2();
 }

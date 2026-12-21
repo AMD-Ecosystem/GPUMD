@@ -19,7 +19,6 @@ Major contributors:
 #include "compact_nep.cuh"
 #include "nep_file.cuh"
 #include "nep_model_file.cuh"
-#include "nep_spin_model_file.cuh"
 #include "utilities/error.cuh"
 #include "utilities/read_file.cuh"
 #include "utilities/run_input.cuh"
@@ -42,7 +41,6 @@ struct CompactPotentialFile {
 };
 
 static std::vector<CompactPotentialFile> compact_files;
-static std::vector<std::string> compact_species;
 static std::vector<std::string> registered_required_species;
 static bool cleanup_registered = false;
 
@@ -63,14 +61,6 @@ void register_compact_nep_required_species(const std::string& atom_symbol)
   }
 }
 
-static bool is_compactable_nep(const std::vector<std::string>& tokens)
-{
-  if (tokens.size() < 3) {
-    return false;
-  }
-  return NEP_File::is_nep_header(tokens[0]);
-}
-
 static std::vector<std::string> get_potential_files(const RunInput& run_input)
 {
   std::vector<std::string> files;
@@ -80,31 +70,6 @@ static std::vector<std::string> get_potential_files(const RunInput& run_input)
     }
   }
   return files;
-}
-
-static std::vector<std::string> get_first_line(const std::string& filename)
-{
-  std::ifstream input(filename);
-  if (!input.is_open()) {
-    std::string error = "Cannot open potential file " + filename + ".";
-    PRINT_INPUT_ERROR(error.c_str());
-  }
-  std::vector<std::string> tokens = get_tokens(input);
-  input.close();
-  return tokens;
-}
-
-static std::vector<std::string> get_species(const std::vector<std::string>& tokens)
-{
-  int num_types = get_int_from_token(tokens[1], __FILE__, __LINE__);
-  if (static_cast<int>(tokens.size()) != num_types + 2) {
-    PRINT_INPUT_ERROR("The number of atom symbols in the potential file is incorrect.");
-  }
-  std::vector<std::string> species(num_types);
-  for (int n = 0; n < num_types; ++n) {
-    species[n] = tokens[n + 2];
-  }
-  return species;
 }
 
 static void add_required_species(
@@ -160,11 +125,8 @@ static std::string get_compact_filename(const int file_index)
   return compact_filename;
 }
 
-static bool make_compact_model_file(
-  const std::string& filename,
-  const std::vector<std::string>& active_species,
-  const int file_index,
-  CompactPotentialFile& file)
+static bool
+make_compact_model_file(const std::string& filename, const std::vector<std::string>& active_species)
 {
   std::ifstream input(filename);
   NEP_File document;
@@ -180,7 +142,7 @@ static bool make_compact_model_file(
   if (!model.compact(active_species, document, error)) {
     PRINT_INPUT_ERROR(error.c_str());
   }
-  const std::string compact_filename = get_compact_filename(file_index);
+  const std::string compact_filename = get_compact_filename(compact_files.size());
   std::ofstream output(compact_filename);
   if (!document.write(output, error)) {
     output.close();
@@ -192,67 +154,69 @@ static bool make_compact_model_file(
     std::remove(compact_filename.c_str());
     PRINT_INPUT_ERROR("Cannot write the compact NEP potential file.");
   }
-  file.original = filename;
-  file.compact = compact_filename;
-  file.rc_radial = *std::max_element(model.rc_radial.begin(), model.rc_radial.end());
+  compact_files.push_back(
+    {filename,
+     compact_filename,
+     *std::max_element(model.rc_radial.begin(), model.rc_radial.end())});
   return true;
 }
 
 void prepare_compact_nep_files(
-  const std::vector<std::string>& atom_symbols, const RunInput& run_input)
+  std::vector<std::string>& type_symbols,
+  std::vector<int>& types,
+  const RunInput& run_input,
+  const bool compactable)
 {
   if (!cleanup_registered) {
     std::atexit(remove_compact_nep_files);
     cleanup_registered = true;
   }
   remove_compact_nep_files();
-  compact_species.clear();
-
-  std::vector<std::string> potential_files = get_potential_files(run_input);
-  if (potential_files.size() == 0) {
-    PRINT_INPUT_ERROR("There is no 'potential' keyword in run.in.");
-  }
-
-  std::vector<std::string> first = get_first_line(potential_files.back());
-  if (!is_compactable_nep(first) || NEP_Spin_Model_File::is_spin_model(potential_files.back())) {
+  if (!compactable) {
     return;
   }
-  std::vector<std::string> species_full = get_species(first);
-  std::vector<int> required(species_full.size(), 0);
-  for (int n = 0; n < static_cast<int>(atom_symbols.size()); ++n) {
-    add_required_species(species_full, atom_symbols[n], required);
+
+  const auto potential_files = get_potential_files(run_input);
+  std::vector<int> required(type_symbols.size(), 0);
+  for (const int type : types) {
+    required[type] = 1;
   }
-  add_mc_species(species_full, required, run_input);
-  for (int n = 0; n < static_cast<int>(registered_required_species.size()); ++n) {
-    add_required_species(species_full, registered_required_species[n], required);
+  add_mc_species(type_symbols, required, run_input);
+  for (const auto& symbol : registered_required_species) {
+    add_required_species(type_symbols, symbol, required);
   }
-  for (int n = 0; n < static_cast<int>(species_full.size()); ++n) {
-    if (required[n]) {
-      compact_species.push_back(species_full[n]);
+  std::vector<std::string> compact_species;
+  std::vector<int> type_map(type_symbols.size(), -1);
+  for (size_t t = 0; t < type_symbols.size(); ++t) {
+    if (required[t]) {
+      type_map[t] = static_cast<int>(compact_species.size());
+      compact_species.push_back(type_symbols[t]);
     }
   }
 
-  if (compact_species.size() == species_full.size()) {
+  if (compact_species.size() == type_symbols.size()) {
     return;
   }
 
   for (int n = 0; n < static_cast<int>(potential_files.size()); ++n) {
-    std::vector<std::string> tokens = get_first_line(potential_files[n]);
-    if (!is_compactable_nep(tokens)) {
+    if (
+      n + 1 != static_cast<int>(potential_files.size()) &&
+      !NEP_File::is_nep_header(get_potential_header(potential_files[n]).front())) {
       continue;
     }
-    CompactPotentialFile file;
-    if (!make_compact_model_file(potential_files[n], compact_species, n, file)) {
+    if (!make_compact_model_file(potential_files[n], compact_species)) {
       remove_compact_nep_files();
-      compact_species.clear();
       return;
     }
-    compact_files.push_back(file);
   }
 
+  for (int& type : types) {
+    type = type_map[type];
+  }
+  type_symbols.swap(compact_species);
   printf("Active atom types for this simulation:\n");
-  for (int n = 0; n < static_cast<int>(compact_species.size()); ++n) {
-    printf("    type %d = %s.\n", n, compact_species[n].c_str());
+  for (int n = 0; n < static_cast<int>(type_symbols.size()); ++n) {
+    printf("    type %d = %s.\n", n, type_symbols[n].c_str());
   }
   printf("    Atom type indices in run.in refer to the active atom types above.\n");
 }
@@ -265,6 +229,25 @@ std::string get_compact_nep_filename(const std::string& filename)
     }
   }
   return filename;
+}
+
+std::string prepare_auxiliary_nep_file(
+  const std::string& filename, const std::vector<std::string>& active_species)
+{
+  const auto existing = get_compact_nep_filename(filename);
+  if (existing != filename) {
+    return existing;
+  }
+  const auto header = get_potential_header(filename);
+  if (
+    !NEP_File::is_nep_header(header.front()) ||
+    std::equal(header.begin() + 2, header.end(), active_species.begin(), active_species.end())) {
+    return filename;
+  }
+  if (!make_compact_model_file(filename, active_species)) {
+    PRINT_INPUT_ERROR("Cannot prepare the auxiliary NEP model.");
+  }
+  return compact_files.back().compact;
 }
 
 // Long-range parameters must retain the cutoff of the full, uncompressed model.
@@ -286,18 +269,6 @@ std::string get_first_potential_filename(const RunInput& run_input)
     }
   }
   return "";
-}
-
-const std::vector<std::string>& get_compact_nep_species() { return compact_species; }
-
-int get_compact_nep_type(const std::string& atom_symbol)
-{
-  int type = find_species(compact_species, atom_symbol);
-  if (type < 0) {
-    std::string error = "The active species " + atom_symbol + " is not initialized.";
-    PRINT_INPUT_ERROR(error.c_str());
-  }
-  return type;
 }
 
 void remove_compact_nep_files()

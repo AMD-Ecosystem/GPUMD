@@ -41,9 +41,7 @@ Major contributors:
 #include "utilities/nep_utilities.cuh"
 #include "utilities/run_input.cuh"
 #include <cstddef>
-#include <cstring>
 #include <fstream>
-#include <iostream>
 #include <string>
 #include <vector>
 
@@ -72,7 +70,7 @@ NEP_MULTIGPU::NEP_MULTIGPU(
 
   printf("Try to use %d GPUs for the NEP part.\n", num_gpus);
 
-  partition_direction = partition_direction_input;
+  partition_direction_ = partition_direction_input;
 
   std::ifstream input(file_potential);
   if (!input.is_open()) {
@@ -87,16 +85,15 @@ NEP_MULTIGPU::NEP_MULTIGPU(
   if (model.name != "nep" && model.name != "nep_temperature") {
     PRINT_INPUT_ERROR("NEP requires model nep or nep_temperature.");
   }
-  paramb.model_type = model.name == "nep_temperature" ? 3 : 0;
-  paramb.num_types = model.num_types;
-  nep_model_type = paramb.model_type;
+  paramb_.model_type = model.name == "nep_temperature" ? 3 : 0;
+  paramb_.num_types = model.num_types;
 
-  if (paramb.num_types == 1) {
-    printf("Use the NEP4 potential with %d atom type.\n", paramb.num_types);
+  if (paramb_.num_types == 1) {
+    printf("Use the NEP4 potential with %d atom type.\n", paramb_.num_types);
   } else {
-    printf("Use the NEP4 potential with %d atom types.\n", paramb.num_types);
+    printf("Use the NEP4 potential with %d atom types.\n", paramb_.num_types);
   }
-  for (int n = 0; n < paramb.num_types; ++n) {
+  for (int n = 0; n < paramb_.num_types; ++n) {
     int atomic_number = 0;
     for (int m = 0; m < NUM_ELEMENTS; ++m) {
       if (model.elements[n] == ELEMENTS[m]) {
@@ -104,147 +101,147 @@ NEP_MULTIGPU::NEP_MULTIGPU(
         break;
       }
     }
-    zbl.atomic_numbers[n] = atomic_number;
-    printf("    type %d (%s with Z = %d).\n", n, model.elements[n].c_str(), zbl.atomic_numbers[n]);
+    zbl_.atomic_numbers[n] = atomic_number;
+    printf("    type %d (%s with Z = %d).\n", n, model.elements[n].c_str(), zbl_.atomic_numbers[n]);
   }
 
-  zbl.enabled = model.enable_zbl;
-  zbl.flexible = model.flexible_zbl;
-  paramb.use_typewise_cutoff_zbl = model.use_typewise_cutoff_zbl;
-  paramb.typewise_cutoff_zbl_factor = model.typewise_cutoff_zbl_factor;
-  if (zbl.enabled) {
-    zbl.rc_inner = model.zbl_rc_inner;
-    zbl.rc_outer = model.zbl_rc_outer;
-    if (zbl.flexible) {
+  zbl_.enabled = model.enable_zbl;
+  zbl_.flexible = model.flexible_zbl;
+  paramb_.use_typewise_cutoff_zbl = model.use_typewise_cutoff_zbl;
+  paramb_.typewise_cutoff_zbl_factor = model.typewise_cutoff_zbl_factor;
+  if (zbl_.enabled) {
+    zbl_.rc_inner = model.zbl_rc_inner;
+    zbl_.rc_outer = model.zbl_rc_outer;
+    if (zbl_.flexible) {
       printf("    has the flexible ZBL potential\n");
-    } else if (paramb.use_typewise_cutoff_zbl) {
+    } else if (paramb_.use_typewise_cutoff_zbl) {
       printf(
         "    has the universal ZBL with typewise cutoff with a factor of %g.\n",
-        paramb.typewise_cutoff_zbl_factor);
+        paramb_.typewise_cutoff_zbl_factor);
     } else {
       printf(
         "    has the universal ZBL with inner cutoff %g A and outer cutoff %g A.\n",
-        zbl.rc_inner,
-        zbl.rc_outer);
+        zbl_.rc_inner,
+        zbl_.rc_outer);
     }
   }
 
   if (model.has_multiple_cutoffs) {
     printf("    cutoff = \n");
   }
-  for (int n = 0; n < paramb.num_types; ++n) {
-    paramb.rc_radial[n] = model.rc_radial[n];
-    paramb.rc_angular[n] = model.rc_angular[n];
+  for (int n = 0; n < paramb_.num_types; ++n) {
+    paramb_.rc_radial[n] = model.rc_radial[n];
+    paramb_.rc_angular[n] = model.rc_angular[n];
     if (model.has_multiple_cutoffs) {
-      printf("    (%g A, %g A)\n", paramb.rc_radial[n], paramb.rc_angular[n]);
+      printf("    (%g A, %g A)\n", paramb_.rc_radial[n], paramb_.rc_angular[n]);
     }
-    if (paramb.rc_radial[n] > paramb.rc_radial_max) {
-      paramb.rc_radial_max = paramb.rc_radial[n];
+    if (paramb_.rc_radial[n] > paramb_.rc_radial_max) {
+      paramb_.rc_radial_max = paramb_.rc_radial[n];
     }
   }
   if (!model.has_multiple_cutoffs) {
-    printf("    radial cutoff = %g A.\n", paramb.rc_radial[0]);
-    printf("    angular cutoff = %g A.\n", paramb.rc_angular[0]);
+    printf("    radial cutoff = %g A.\n", paramb_.rc_radial[0]);
+    printf("    angular cutoff = %g A.\n", paramb_.rc_angular[0]);
   }
-  paramb.rc_radial_max_inv = 1.0f / paramb.rc_radial_max;
 
   printf("    MN_radial = %d.\n", model.max_radial);
   printf("    MN_angular = %d.\n", model.max_angular);
-  paramb.MN_radial = int(ceil(model.max_radial * 1.25));
-  paramb.MN_angular = int(ceil(model.max_angular * 1.25));
-  printf("    enlarged MN_radial = %d.\n", paramb.MN_radial);
-  printf("    enlarged MN_angular = %d.\n", paramb.MN_angular);
+  paramb_.MN_radial = model.max_radial;
+  paramb_.MN_angular = model.max_angular;
 
-  paramb.n_max_radial = model.n_max_radial;
-  paramb.n_max_angular = model.n_max_angular;
-  paramb.basis_size_radial = model.basis_size_radial;
-  paramb.basis_size_angular = model.basis_size_angular;
-  printf("    n_max_radial = %d.\n", paramb.n_max_radial);
-  printf("    n_max_angular = %d.\n", paramb.n_max_angular);
-  printf("    basis_size_radial = %d.\n", paramb.basis_size_radial);
-  printf("    basis_size_angular = %d.\n", paramb.basis_size_angular);
+  paramb_.n_max_radial = model.n_max_radial;
+  paramb_.smooth_cutoff = model.smooth_cutoff;
+  paramb_.n_max_angular = model.n_max_angular;
+  paramb_.basis_size_radial = model.basis_size_radial;
+  paramb_.basis_size_angular = model.basis_size_angular;
+  printf("    n_max_radial = %d.\n", paramb_.n_max_radial);
+  printf("    n_max_angular = %d.\n", paramb_.n_max_angular);
+  printf("    basis_size_radial = %d.\n", paramb_.basis_size_radial);
+  printf("    basis_size_angular = %d.\n", paramb_.basis_size_angular);
 
-  paramb.L_max = model.L_max;
-  paramb.has_q_222 = 2 * model.has_q_222;
-  paramb.has_q_1111 = model.has_q_1111;
-  paramb.has_q_112 = model.has_q_112;
-  paramb.has_q_123 = model.has_q_123;
-  paramb.has_q_233 = model.has_q_233;
-  paramb.has_q_134 = model.has_q_134;
-  paramb.num_L = paramb.L_max + model.has_q_222 + model.has_q_1111 + model.has_q_112 +
-                 model.has_q_123 + model.has_q_233 + model.has_q_134;
-  paramb.dim_angular = model.layout.dim_angular;
-  printf("    l_max_3body = %d.\n", paramb.L_max);
-  printf("    has_q_222 = %d.\n", paramb.has_q_222);
-  printf("    has_q_1111 = %d.\n", paramb.has_q_1111);
-  printf("    has_q_112 = %d.\n", paramb.has_q_112);
-  printf("    has_q_123 = %d.\n", paramb.has_q_123);
-  printf("    has_q_233 = %d.\n", paramb.has_q_233);
-  printf("    has_q_134 = %d.\n", paramb.has_q_134);
+  paramb_.L_max = model.L_max;
+  paramb_.has_q_222 = 2 * model.has_q_222;
+  paramb_.has_q_1111 = model.has_q_1111;
+  paramb_.has_q_112 = model.has_q_112;
+  paramb_.has_q_123 = model.has_q_123;
+  paramb_.has_q_233 = model.has_q_233;
+  paramb_.has_q_134 = model.has_q_134;
+  paramb_.num_L = paramb_.L_max + model.has_q_222 + model.has_q_1111 + model.has_q_112 +
+                  model.has_q_123 + model.has_q_233 + model.has_q_134;
+  paramb_.dim_angular = model.layout.dim_angular;
+  printf("    l_max_3body = %d.\n", paramb_.L_max);
+  printf("    has_q_222 = %d.\n", paramb_.has_q_222);
+  printf("    has_q_1111 = %d.\n", paramb_.has_q_1111);
+  printf("    has_q_112 = %d.\n", paramb_.has_q_112);
+  printf("    has_q_123 = %d.\n", paramb_.has_q_123);
+  printf("    has_q_233 = %d.\n", paramb_.has_q_233);
+  printf("    has_q_134 = %d.\n", paramb_.has_q_134);
 
-  annmb[0].num_neurons1 = model.num_neurons1;
-  annmb[0].dim = model.layout.dim;
-  printf("    ANN = %d-%d-1.\n", annmb[0].dim, annmb[0].num_neurons1);
+  annmb_[0].num_neurons1 = model.num_neurons1;
+  annmb_[0].dim = model.layout.dim;
+  printf("    ANN = %d-%d-1.\n", annmb_[0].dim, annmb_[0].num_neurons1);
 
-  rc = paramb.rc_radial_max;
-  paramb.num_types_sq = paramb.num_types * paramb.num_types;
-  paramb.num_c_radial =
-    paramb.num_types_sq * (paramb.n_max_radial + 1) * (paramb.basis_size_radial + 1);
-  annmb[0].num_para_ann = model.layout.number_of_variables_ann;
-  annmb[0].num_para = model.layout.number_of_variables;
+  rc = paramb_.rc_radial_max;
+  paramb_.num_types_sq = paramb_.num_types * paramb_.num_types;
+  paramb_.num_c_radial =
+    paramb_.num_types_sq * (paramb_.n_max_radial + 1) * (paramb_.basis_size_radial + 1);
+  annmb_[0].num_para_ann = model.layout.number_of_variables_ann;
+  annmb_[0].num_para = model.layout.number_of_variables;
   const int num_para_descriptor = model.layout.number_of_variables_descriptor;
-  printf("    number of neural network parameters = %d.\n", annmb[0].num_para_ann);
+  printf("    number of neural network parameters = %d.\n", annmb_[0].num_para_ann);
   printf("    number of descriptor parameters = %d.\n", num_para_descriptor);
-  printf("    total number of parameters = %d.\n", annmb[0].num_para);
+  printf("    total number of parameters = %d.\n", annmb_[0].num_para);
 
-  if (zbl.flexible) {
-    const int num_type_zbl = (paramb.num_types * (paramb.num_types + 1)) / 2;
+  if (zbl_.flexible) {
+    const int num_type_zbl = (paramb_.num_types * (paramb_.num_types + 1)) / 2;
     for (int d = 0; d < 10 * num_type_zbl; ++d) {
-      zbl.para[d] = model.zbl_parameters[d];
+      zbl_.para[d] = model.zbl_parameters[d];
     }
-    zbl.num_types = paramb.num_types;
+    zbl_.num_types = paramb_.num_types;
   }
 
-  paramb.num_gpus = num_gpus;
-  nep_temp_data.num_atoms_per_gpu = num_atoms;
+  paramb_.num_gpus = num_gpus;
+  neighbor_errors_.resize(num_gpus);
+  nep_temp_data_.num_atoms_per_gpu = num_atoms;
   if (num_gpus > 1) {
-    nep_temp_data.num_atoms_per_gpu = (num_atoms * 1.25) / num_gpus;
+    nep_temp_data_.num_atoms_per_gpu = (num_atoms * 1.25) / num_gpus;
   }
 
   for (int gpu = 0; gpu < num_gpus; ++gpu) {
-    annmb[gpu].num_para_ann = annmb[0].num_para_ann;
-    annmb[gpu].num_para = annmb[0].num_para;
-    annmb[gpu].dim = annmb[0].dim;
-    annmb[gpu].num_neurons1 = annmb[0].num_neurons1;
+    annmb_[gpu].num_para_ann = annmb_[0].num_para_ann;
+    annmb_[gpu].num_para = annmb_[0].num_para;
+    annmb_[gpu].dim = annmb_[0].dim;
+    annmb_[gpu].num_neurons1 = annmb_[0].num_neurons1;
 #ifndef ZHEYONG
     CHECK(gpuSetDevice(gpu));
 #endif
 
     // Store ANN parameters, type-pair-major descriptor coefficients and scalers in one buffer.
-    nep_data[gpu].parameters.resize(annmb[gpu].num_para + annmb[gpu].dim);
-    nep_data[gpu].parameters.copy_from_host(model.parameters.data(), model.parameters.size());
-    nep_data[gpu].parameters.copy_from_host(
-      model.q_scaler.data(), model.q_scaler.size(), annmb[gpu].num_para);
+    nep_data_[gpu].parameters.resize(annmb_[gpu].num_para + annmb_[gpu].dim);
+    nep_data_[gpu].parameters.copy_from_host(model.parameters.data(), model.parameters.size());
+    nep_data_[gpu].parameters.copy_from_host(
+      model.q_scaler.data(), model.q_scaler.size(), annmb_[gpu].num_para);
 
-    update_potential(nep_data[gpu].parameters.data(), annmb[gpu]);
-    annmb[gpu].q_scaler = nep_data[gpu].parameters.data() + annmb[gpu].num_para;
-    nep_data[gpu].energy_reference.resize(model.energy_reference.size());
-    nep_data[gpu].energy_reference.copy_from_host(model.energy_reference.data());
-    annmb[gpu].energy_reference = nep_data[gpu].energy_reference.data();
+    update_potential(nep_data_[gpu].parameters.data(), annmb_[gpu]);
+    annmb_[gpu].q_scaler = nep_data_[gpu].parameters.data() + annmb_[gpu].num_para;
+    nep_data_[gpu].energy_reference.resize(model.energy_reference.size());
+    nep_data_[gpu].energy_reference.copy_from_host(model.energy_reference.data());
+    annmb_[gpu].energy_reference = nep_data_[gpu].energy_reference.data();
 
-    nep_data[gpu].cell_count.resize(num_atoms);
-    nep_data[gpu].cell_count_sum.resize(num_atoms);
-    nep_data[gpu].cell_contents.resize(num_atoms);
+    nep_data_[gpu].neighbor_error.resize(1, {});
+    nep_data_[gpu].cell_count.resize(num_atoms);
+    nep_data_[gpu].cell_count_sum.resize(num_atoms);
+    nep_data_[gpu].cell_contents.resize(num_atoms);
 
-    CHECK(gpuStreamCreate(&nep_data[gpu].stream));
+    CHECK(gpuStreamCreate(&nep_data_[gpu].stream));
   }
 
   CHECK(gpuSetDevice(0));
 
-  nep_temp_data.cell_count_sum_cpu.resize(num_atoms);
-  nep_temp_data.cell_count.resize(num_atoms);
-  nep_temp_data.cell_count_sum.resize(num_atoms);
-  nep_temp_data.cell_contents.resize(num_atoms);
+  nep_temp_data_.cell_count_sum_cpu.resize(num_atoms);
+  nep_temp_data_.cell_count.resize(num_atoms);
+  nep_temp_data_.cell_count_sum.resize(num_atoms);
+  nep_temp_data_.cell_contents.resize(num_atoms);
 
   allocate_memory();
 
@@ -253,51 +250,56 @@ NEP_MULTIGPU::NEP_MULTIGPU(
 
 void NEP_MULTIGPU::allocate_memory()
 {
-  for (int gpu = 0; gpu < paramb.num_gpus; ++gpu) {
+  for (int gpu = 0; gpu < paramb_.num_gpus; ++gpu) {
 
 #ifndef ZHEYONG
     CHECK(gpuSetDevice(gpu));
 #endif
 
-    nep_data[gpu].f12x.resize(nep_temp_data.num_atoms_per_gpu * paramb.MN_angular);
-    nep_data[gpu].f12y.resize(nep_temp_data.num_atoms_per_gpu * paramb.MN_angular);
-    nep_data[gpu].f12z.resize(nep_temp_data.num_atoms_per_gpu * paramb.MN_angular);
-    nep_data[gpu].NN_radial.resize(nep_temp_data.num_atoms_per_gpu);
-    nep_data[gpu].NL_radial.resize(
-      static_cast<size_t>(nep_temp_data.num_atoms_per_gpu) * paramb.MN_radial);
-    nep_data[gpu].NN_angular.resize(nep_temp_data.num_atoms_per_gpu);
-    nep_data[gpu].NL_angular.resize(nep_temp_data.num_atoms_per_gpu * paramb.MN_angular);
-    nep_data[gpu].Fp.resize(static_cast<size_t>(nep_temp_data.num_atoms_per_gpu) * annmb[gpu].dim);
-    nep_data[gpu].sum_fxyz.resize(
-      static_cast<size_t>(nep_temp_data.num_atoms_per_gpu) * (paramb.n_max_angular + 1) *
-      ((paramb.L_max + 1) * (paramb.L_max + 1) - 1));
-    nep_data[gpu].type.resize(nep_temp_data.num_atoms_per_gpu);
-    nep_data[gpu].position.resize(nep_temp_data.num_atoms_per_gpu * 3);
-    nep_data[gpu].potential.resize(nep_temp_data.num_atoms_per_gpu);
-    nep_data[gpu].force.resize(nep_temp_data.num_atoms_per_gpu * 3);
-    nep_data[gpu].virial.resize(nep_temp_data.num_atoms_per_gpu * 9);
+    nep_data_[gpu].f12x.resize(
+      static_cast<size_t>(nep_temp_data_.num_atoms_per_gpu) * paramb_.MN_angular);
+    nep_data_[gpu].f12y.resize(
+      static_cast<size_t>(nep_temp_data_.num_atoms_per_gpu) * paramb_.MN_angular);
+    nep_data_[gpu].f12z.resize(
+      static_cast<size_t>(nep_temp_data_.num_atoms_per_gpu) * paramb_.MN_angular);
+    nep_data_[gpu].NN_radial.resize(nep_temp_data_.num_atoms_per_gpu);
+    nep_data_[gpu].NL_radial.resize(
+      static_cast<size_t>(nep_temp_data_.num_atoms_per_gpu) * paramb_.MN_radial);
+    nep_data_[gpu].NN_angular.resize(nep_temp_data_.num_atoms_per_gpu);
+    nep_data_[gpu].NL_angular.resize(
+      static_cast<size_t>(nep_temp_data_.num_atoms_per_gpu) * paramb_.MN_angular);
+    nep_data_[gpu].Fp.resize(
+      static_cast<size_t>(nep_temp_data_.num_atoms_per_gpu) * annmb_[gpu].dim);
+    nep_data_[gpu].sum_fxyz.resize(
+      static_cast<size_t>(nep_temp_data_.num_atoms_per_gpu) * (paramb_.n_max_angular + 1) *
+      ((paramb_.L_max + 1) * (paramb_.L_max + 1) - 1));
+    nep_data_[gpu].type.resize(nep_temp_data_.num_atoms_per_gpu);
+    nep_data_[gpu].position.resize(nep_temp_data_.num_atoms_per_gpu * 3);
+    nep_data_[gpu].potential.resize(nep_temp_data_.num_atoms_per_gpu);
+    nep_data_[gpu].force.resize(nep_temp_data_.num_atoms_per_gpu * 3);
+    nep_data_[gpu].virial.resize(nep_temp_data_.num_atoms_per_gpu * 9);
   }
 
   CHECK(gpuSetDevice(0));
 
-  nep_temp_data.type.resize(nep_temp_data.num_atoms_per_gpu);
-  nep_temp_data.position.resize(nep_temp_data.num_atoms_per_gpu * 3);
-  nep_temp_data.potential.resize(nep_temp_data.num_atoms_per_gpu);
-  nep_temp_data.force.resize(nep_temp_data.num_atoms_per_gpu * 3);
-  nep_temp_data.virial.resize(nep_temp_data.num_atoms_per_gpu * 9);
+  nep_temp_data_.type.resize(nep_temp_data_.num_atoms_per_gpu);
+  nep_temp_data_.position.resize(nep_temp_data_.num_atoms_per_gpu * 3);
+  nep_temp_data_.potential.resize(nep_temp_data_.num_atoms_per_gpu);
+  nep_temp_data_.force.resize(nep_temp_data_.num_atoms_per_gpu * 3);
+  nep_temp_data_.virial.resize(nep_temp_data_.num_atoms_per_gpu * 9);
 }
 
 NEP_MULTIGPU::~NEP_MULTIGPU(void)
 {
-  for (int gpu = 0; gpu < paramb.num_gpus; ++gpu) {
-    CHECK(gpuStreamDestroy(nep_data[gpu].stream));
+  for (int gpu = 0; gpu < paramb_.num_gpus; ++gpu) {
+    CHECK(gpuStreamDestroy(nep_data_[gpu].stream));
   }
 }
 
 void NEP_MULTIGPU::update_potential(float* parameters, ANN& ann)
 {
   float* pointer = parameters;
-  for (int t = 0; t < paramb.num_types; ++t) {
+  for (int t = 0; t < paramb_.num_types; ++t) {
     ann.w0[t] = pointer;
     pointer += ann.num_neurons1 * ann.dim;
     ann.b0[t] = pointer;
@@ -329,22 +331,9 @@ static __device__ void find_cell_id(
   const double sx = box.cpu_h[9] * x + box.cpu_h[10] * y + box.cpu_h[11] * z;
   const double sy = box.cpu_h[12] * x + box.cpu_h[13] * y + box.cpu_h[14] * z;
   const double sz = box.cpu_h[15] * x + box.cpu_h[16] * y + box.cpu_h[17] * z;
-  cell_id_x = floor(sx * box.thickness_x * rc_inv);
-  cell_id_y = floor(sy * box.thickness_y * rc_inv);
-  cell_id_z = floor(sz * box.thickness_z * rc_inv);
-
-  while (cell_id_x < 0)
-    cell_id_x += nx;
-  while (cell_id_x >= nx)
-    cell_id_x -= nx;
-  while (cell_id_y < 0)
-    cell_id_y += ny;
-  while (cell_id_y >= ny)
-    cell_id_y -= ny;
-  while (cell_id_z < 0)
-    cell_id_z += nz;
-  while (cell_id_z >= nz)
-    cell_id_z -= nz;
+  cell_id_x = get_cell_index(sx * box.thickness_x * rc_inv, nx);
+  cell_id_y = get_cell_index(sy * box.thickness_y * rc_inv, ny);
+  cell_id_z = get_cell_index(sz * box.thickness_z * rc_inv, nz);
   if (partition_direction == 0) {
     cell_id = cell_id_y + ny * (cell_id_z + nz * cell_id_x);
   } else if (partition_direction == 1) {
@@ -462,7 +451,7 @@ static void find_cell_list(
   const int N_cells = num_bins[0] * num_bins[1] * num_bins[2];
 
   // number of cells is allowed to be larger than the number of atoms
-  if (N_cells > cell_count.size()) {
+  if (static_cast<size_t>(N_cells) > cell_count.size()) {
     cell_count.resize(N_cells);
     cell_count_sum.resize(N_cells);
   }
@@ -537,7 +526,8 @@ static __global__ void find_neighbor_list_large_box(
   int* g_NN_radial,
   int* g_NL_radial,
   int* g_NN_angular,
-  int* g_NL_angular)
+  int* g_NL_angular,
+  NEP_Neighbor_Error* error)
 {
   int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
   if (n1 >= N2) {
@@ -547,6 +537,10 @@ static __global__ void find_neighbor_list_large_box(
   float x1 = g_x[n1];
   float y1 = g_y[n1];
   float z1 = g_z[n1];
+  if (!isfinite(x1) || !isfinite(y1) || !isfinite(z1)) {
+    error->record(NEP_Neighbor_Error::Position, n1, 0, 0);
+    return;
+  }
   int t1 = g_type[n1];
   int count_radial = 0;
   int count_angular = 0;
@@ -629,16 +623,23 @@ static __global__ void find_neighbor_list_large_box(
             continue;
           }
 
-          g_NL_radial[static_cast<size_t>(N) * count_radial++ + n1] = n2;
+          if (count_radial < paramb.MN_radial) {
+            g_NL_radial[static_cast<size_t>(N) * count_radial + n1] = n2;
+          }
+          ++count_radial;
 
           if (d12_square < rc_angular * rc_angular) {
-            g_NL_angular[count_angular++ * N + n1] = n2;
+            if (count_angular < paramb.MN_angular) {
+              g_NL_angular[static_cast<size_t>(N) * count_angular + n1] = n2;
+            }
+            ++count_angular;
           }
         }
       }
     }
   }
 
+  error->check_counts(n1, count_radial, count_angular, paramb.MN_radial, paramb.MN_angular);
   g_NN_radial[n1] = count_radial;
   g_NN_angular[n1] = count_angular;
 }
@@ -685,7 +686,7 @@ static __global__ void find_descriptor(
       int t2 = g_type[n2];
       float rc = (paramb.rc_radial[t1] + paramb.rc_radial[t2]) * 0.5f;
       float rcinv = 1.0f / rc;
-      find_fc(rc, rcinv, d12, fc12);
+      find_fc(rc, rcinv, d12, fc12, paramb.smooth_cutoff);
       float fn12[MAX_NUM_N];
       find_fn(paramb.basis_size_radial, rcinv, d12, fc12, fn12);
       for (int n = 0; n <= paramb.n_max_radial; ++n) {
@@ -703,7 +704,7 @@ static __global__ void find_descriptor(
     for (int n = 0; n <= paramb.n_max_angular; ++n) {
       float s[NUM_OF_ABC] = {0.0f};
       for (int i1 = 0; i1 < g_NN_angular[n1]; ++i1) {
-        int n2 = g_NL_angular[n1 + N * i1];
+        int n2 = g_NL_angular[n1 + static_cast<size_t>(N) * i1];
         float x12 = g_x[n2] - x1;
         float y12 = g_y[n2] - y1;
         float z12 = g_z[n2] - z1;
@@ -713,7 +714,7 @@ static __global__ void find_descriptor(
         int t2 = g_type[n2];
         float rc = (paramb.rc_angular[t1] + paramb.rc_angular[t2]) * 0.5f;
         float rcinv = 1.0f / rc;
-        find_fc(rc, rcinv, d12, fc12);
+        find_fc(rc, rcinv, d12, fc12, paramb.smooth_cutoff);
         float fn12[MAX_NUM_N];
         find_fn(paramb.basis_size_angular, rcinv, d12, fc12, fn12);
         float gn12 = 0.0f;
@@ -823,7 +824,7 @@ static __global__ void find_force_radial(
       float fc12, fcp12;
       float rc = (paramb.rc_radial[t1] + paramb.rc_radial[t2]) * 0.5f;
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb.smooth_cutoff);
       float fn12[MAX_NUM_N];
       float fnp12[MAX_NUM_N];
       find_fn_and_fnp(paramb.basis_size_radial, rcinv, d12, fc12, fcp12, fn12, fnp12);
@@ -861,7 +862,6 @@ static __global__ void find_force_radial(
     g_fx[n1] = s_fx;
     g_fy[n1] = s_fy;
     g_fz[n1] = s_fz;
-    // save virial
     // xx xy xz    0 3 4
     // yx yy yz    6 1 5
     // zx zy zz    7 8 2
@@ -916,8 +916,8 @@ static __global__ void find_partial_force_angular(
     float y1 = g_y[n1];
     float z1 = g_z[n1];
     for (int i1 = 0; i1 < g_NN_angular[n1]; ++i1) {
-      int index = i1 * N + n1;
-      int n2 = g_NL_angular[n1 + N * i1];
+      size_t index = i1 * static_cast<size_t>(N) + n1;
+      int n2 = g_NL_angular[n1 + static_cast<size_t>(N) * i1];
       float x12 = g_x[n2] - x1;
       float y12 = g_y[n2] - y1;
       float z12 = g_z[n2] - z1;
@@ -929,7 +929,7 @@ static __global__ void find_partial_force_angular(
       int t2 = g_type[n2];
       float rc = (paramb.rc_angular[t1] + paramb.rc_angular[t2]) * 0.5f;
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb.smooth_cutoff);
 
       float fn12[MAX_NUM_N];
       float fnp12[MAX_NUM_N];
@@ -1015,7 +1015,7 @@ static __global__ void find_force_ZBL(
     int zi = zbl.atomic_numbers[type1];
     float pow_zi = pow(float(zi), 0.23f);
     for (int i1 = 0; i1 < g_NN[n1]; ++i1) {
-      int n2 = g_NL[n1 + N * i1];
+      int n2 = g_NL[n1 + static_cast<size_t>(N) * i1];
       float x12 = g_x[n2] - x1;
       float y12 = g_y[n2] - y1;
       float z12 = g_z[n2] - z1;
@@ -1042,7 +1042,7 @@ static __global__ void find_force_ZBL(
         for (int i = 0; i < 10; ++i) {
           ZBL_para[i] = zbl.para[10 * zbl_index + i];
         }
-        find_f_and_fp_zbl(ZBL_para, zizj, a_inv, d12, d12inv, f, fp);
+        find_f_and_fp_zbl(ZBL_para, zizj, a_inv, d12, d12inv, f, fp, paramb.smooth_cutoff);
       } else {
         float rc_inner = zbl.rc_inner;
         float rc_outer = zbl.rc_outer;
@@ -1053,7 +1053,8 @@ static __global__ void find_force_ZBL(
             rc_outer);
           rc_inner = 0.0f;
         }
-        find_f_and_fp_zbl(zizj, a_inv, rc_inner, rc_outer, d12, d12inv, f, fp);
+        find_f_and_fp_zbl(
+          zizj, a_inv, rc_inner, rc_outer, d12, d12inv, f, fp, paramb.smooth_cutoff);
       }
       float f2 = fp * d12inv * 0.5f;
       float f12[3] = {r12[0] * f2, r12[1] * f2, r12[2] * f2};
@@ -1140,12 +1141,12 @@ static __global__ void collect_properties(
   if (n_local < N2) {
     int n_global = cell_contents[n_local - N1 + M1];
     for (int d = 0; d < 3; ++d) {
-      g_force_global[n_global + d * num_atoms_global] =
+      g_force_global[n_global + d * num_atoms_global] +=
         g_force_local[n_local + d * num_atoms_local];
     }
-    g_potential_global[n_global] = g_potential_local[n_local];
+    g_potential_global[n_global] += g_potential_local[n_local];
     for (int d = 0; d < 9; ++d) {
-      g_virial_global[n_global + d * num_atoms_global] =
+      g_virial_global[n_global + d * num_atoms_global] +=
         g_virial_local[n_local + d * num_atoms_local];
     }
   }
@@ -1190,7 +1191,7 @@ static __global__ void gpu_find_force_many_body(
     float z1 = g_z[n1];
 
     for (int i1 = 0; i1 < neighbor_number; ++i1) {
-      int index = i1 * number_of_particles + n1;
+      size_t index = i1 * static_cast<size_t>(number_of_particles) + n1;
       int n2 = g_neighbor_list[index];
       int neighbor_number_2 = g_neighbor_number[n2];
 
@@ -1204,12 +1205,12 @@ static __global__ void gpu_find_force_many_body(
       float f12z = g_f12z[index];
       int offset = 0;
       for (int k = 0; k < neighbor_number_2; ++k) {
-        if (n1 == g_neighbor_list[n2 + number_of_particles * k]) {
+        if (n1 == g_neighbor_list[n2 + static_cast<size_t>(number_of_particles) * k]) {
           offset = k;
           break;
         }
       }
-      index = offset * number_of_particles + n2;
+      index = offset * static_cast<size_t>(number_of_particles) + n2;
       float f21x = g_f12x[index];
       float f21y = g_f12y[index];
       float f21z = g_f12z[index];
@@ -1231,12 +1232,10 @@ static __global__ void gpu_find_force_many_body(
       s_szz += z12 * f21z;
     }
 
-    // save force
     g_fx[n1] += s_fx;
     g_fy[n1] += s_fy;
     g_fz[n1] += s_fz;
 
-    // save virial
     // xx xy xz    0 3 4
     // yx yy yz    6 1 5
     // zx zy zz    7 8 2
@@ -1253,30 +1252,26 @@ static __global__ void gpu_find_force_many_body(
 }
 
 void NEP_MULTIGPU::compute(
+  const int N,
   Box& box,
   const GPU_Vector<int>& type,
   const GPU_Vector<double>& position,
   GPU_Vector<double>& potential,
   GPU_Vector<double>& force,
-  GPU_Vector<double>& virial)
+  GPU_Vector<double>& virial,
+  const std::vector<Group>&,
+  const float temperature)
 {
-  compute_impl<false>(0.0f, box, type, position, potential, force, virial);
-}
-
-void NEP_MULTIGPU::compute(
-  const float temperature,
-  Box& box,
-  const GPU_Vector<int>& type,
-  const GPU_Vector<double>& position,
-  GPU_Vector<double>& potential,
-  GPU_Vector<double>& force,
-  GPU_Vector<double>& virial)
-{
-  compute_impl<true>(temperature, box, type, position, potential, force, virial);
+  if (is_temperature_dependent()) {
+    compute_impl<true>(N, temperature, box, type, position, potential, force, virial);
+  } else {
+    compute_impl<false>(N, 0.0f, box, type, position, potential, force, virial);
+  }
 }
 
 template <bool use_temperature>
 void NEP_MULTIGPU::compute_impl(
+  const int N,
   const float temperature,
   Box& box,
   const GPU_Vector<int>& type,
@@ -1291,23 +1286,22 @@ void NEP_MULTIGPU::compute_impl(
                       "Please increase the periodic direction(s).");
   }
 
-  const int N = type.size();
   const double rc_cell_list = 0.5 * rc;
   int num_bins[3];
   box.get_num_bins(rc_cell_list, num_bins);
 
-  if (partition_direction < 0) {
-    partition_direction = 2;
+  if (partition_direction_ < 0) {
+    partition_direction_ = 2;
     if (num_bins[0] >= num_bins[1] && num_bins[0] >= num_bins[2]) {
-      partition_direction = 0;
+      partition_direction_ = 0;
     }
     if (num_bins[1] >= num_bins[0] && num_bins[1] >= num_bins[2]) {
-      partition_direction = 1;
+      partition_direction_ = 1;
     }
   }
-  int num_bins_longitudinal = num_bins[partition_direction] / paramb.num_gpus;
-  int num_bins_transverse =
-    (num_bins[0] * num_bins[1] * num_bins[2]) / num_bins[partition_direction];
+  const int N_cells = num_bins[0] * num_bins[1] * num_bins[2];
+  int num_bins_longitudinal = num_bins[partition_direction_] / paramb_.num_gpus;
+  int num_bins_transverse = N_cells / num_bins[partition_direction_];
 
   if (num_bins_longitudinal < 10) {
     printf("The longest direction has less than 5 times of the NEP cutoff per GPU.\n");
@@ -1316,301 +1310,320 @@ void NEP_MULTIGPU::compute_impl(
   }
 
   find_cell_list(
-    nep_data[0].stream,
-    nep_data[0].scan,
-    partition_direction,
+    nep_data_[0].stream,
+    nep_data_[0].scan,
+    partition_direction_,
     rc_cell_list,
     num_bins,
     box,
     N,
     position,
-    nep_temp_data.cell_count,
-    nep_temp_data.cell_count_sum,
-    nep_temp_data.cell_contents);
+    nep_temp_data_.cell_count,
+    nep_temp_data_.cell_count_sum,
+    nep_temp_data_.cell_contents);
 
-  if (num_bins[0] * num_bins[1] * num_bins[2] > nep_temp_data.cell_count_sum_cpu.size()) {
-    nep_temp_data.cell_count_sum_cpu.resize(num_bins[0] * num_bins[1] * num_bins[2]);
+  if (static_cast<size_t>(N_cells) > nep_temp_data_.cell_count_sum_cpu.size()) {
+    nep_temp_data_.cell_count_sum_cpu.resize(N_cells);
   }
 
-  nep_temp_data.cell_count_sum.copy_to_host_async(
-    nep_temp_data.cell_count_sum_cpu.data(),
-    num_bins[0] * num_bins[1] * num_bins[2],
-    nep_data[0].stream);
-  CHECK(gpuStreamSynchronize(nep_data[0].stream));
+  nep_temp_data_.cell_count_sum.copy_to_host_async(
+    nep_temp_data_.cell_count_sum_cpu.data(), N_cells, nep_data_[0].stream);
+  CHECK(gpuStreamSynchronize(nep_data_[0].stream));
 
-  for (int gpu = 0; gpu < paramb.num_gpus; ++gpu) {
-    if (paramb.num_gpus == 1) {
-      nep_data[gpu].N1 = 0;
-      nep_data[gpu].N4 = 0;
-      nep_data[gpu].N2 = N;
-      nep_data[gpu].N5 = N;
-      nep_data[gpu].N3 = N;
-      nep_data[gpu].M0 = 0;
-      nep_data[gpu].M1 = 0;
-      nep_data[gpu].M2 = N;
+  for (int gpu = 0; gpu < paramb_.num_gpus; ++gpu) {
+    if (paramb_.num_gpus == 1) {
+      nep_data_[gpu].N1 = 0;
+      nep_data_[gpu].N4 = 0;
+      nep_data_[gpu].N2 = N;
+      nep_data_[gpu].N5 = N;
+      nep_data_[gpu].N3 = N;
+      nep_data_[gpu].M0 = 0;
+      nep_data_[gpu].M1 = 0;
+      nep_data_[gpu].M2 = N;
     } else {
       if (gpu == 0) {
-        nep_data[gpu].M0 =
-          nep_temp_data
-            .cell_count_sum_cpu[(num_bins[partition_direction] - 4) * num_bins_transverse];
-        nep_data[gpu].M1 = 0;
-        nep_data[gpu].M2 =
-          nep_temp_data.cell_count_sum_cpu[num_bins_longitudinal * num_bins_transverse];
-        nep_data[gpu].N1 = N - nep_data[gpu].M0;
-        nep_data[gpu].N4 =
-          nep_temp_data
-            .cell_count_sum_cpu[(num_bins[partition_direction] - 2) * num_bins_transverse] -
-          nep_data[gpu].M0;
-        nep_data[gpu].N2 = nep_data[gpu].N1 + nep_data[gpu].M2;
-        nep_data[gpu].N5 =
-          nep_data[gpu].N1 +
-          nep_temp_data.cell_count_sum_cpu[(num_bins_longitudinal + 2) * num_bins_transverse];
-        nep_data[gpu].N3 =
-          nep_data[gpu].N1 +
-          nep_temp_data.cell_count_sum_cpu[(num_bins_longitudinal + 4) * num_bins_transverse];
-      } else if (gpu == paramb.num_gpus - 1) {
-        nep_data[gpu].M0 =
-          nep_temp_data.cell_count_sum_cpu[(gpu * num_bins_longitudinal - 4) * num_bins_transverse];
-        nep_data[gpu].M1 =
-          nep_temp_data.cell_count_sum_cpu[(gpu * num_bins_longitudinal) * num_bins_transverse];
-        nep_data[gpu].M2 = 0;
-        nep_data[gpu].N1 = nep_data[gpu].M1 - nep_data[gpu].M0;
-        nep_data[gpu].N4 =
-          nep_temp_data
+        nep_data_[gpu].M0 =
+          nep_temp_data_
+            .cell_count_sum_cpu[(num_bins[partition_direction_] - 4) * num_bins_transverse];
+        nep_data_[gpu].M1 = 0;
+        nep_data_[gpu].M2 =
+          nep_temp_data_.cell_count_sum_cpu[num_bins_longitudinal * num_bins_transverse];
+        nep_data_[gpu].N1 = N - nep_data_[gpu].M0;
+        nep_data_[gpu].N4 =
+          nep_temp_data_
+            .cell_count_sum_cpu[(num_bins[partition_direction_] - 2) * num_bins_transverse] -
+          nep_data_[gpu].M0;
+        nep_data_[gpu].N2 = nep_data_[gpu].N1 + nep_data_[gpu].M2;
+        nep_data_[gpu].N5 =
+          nep_data_[gpu].N1 +
+          nep_temp_data_.cell_count_sum_cpu[(num_bins_longitudinal + 2) * num_bins_transverse];
+        nep_data_[gpu].N3 =
+          nep_data_[gpu].N1 +
+          nep_temp_data_.cell_count_sum_cpu[(num_bins_longitudinal + 4) * num_bins_transverse];
+      } else if (gpu == paramb_.num_gpus - 1) {
+        nep_data_[gpu].M0 =
+          nep_temp_data_
+            .cell_count_sum_cpu[(gpu * num_bins_longitudinal - 4) * num_bins_transverse];
+        nep_data_[gpu].M1 =
+          nep_temp_data_.cell_count_sum_cpu[(gpu * num_bins_longitudinal) * num_bins_transverse];
+        nep_data_[gpu].M2 = 0;
+        nep_data_[gpu].N1 = nep_data_[gpu].M1 - nep_data_[gpu].M0;
+        nep_data_[gpu].N4 =
+          nep_temp_data_
             .cell_count_sum_cpu[(gpu * num_bins_longitudinal - 2) * num_bins_transverse] -
-          nep_data[gpu].M0;
-        nep_data[gpu].N2 = N - nep_data[gpu].M0;
-        nep_data[gpu].N5 =
-          nep_data[gpu].N2 + nep_temp_data.cell_count_sum_cpu[2 * num_bins_transverse];
-        nep_data[gpu].N3 =
-          nep_data[gpu].N2 + nep_temp_data.cell_count_sum_cpu[4 * num_bins_transverse];
+          nep_data_[gpu].M0;
+        nep_data_[gpu].N2 = N - nep_data_[gpu].M0;
+        nep_data_[gpu].N5 =
+          nep_data_[gpu].N2 + nep_temp_data_.cell_count_sum_cpu[2 * num_bins_transverse];
+        nep_data_[gpu].N3 =
+          nep_data_[gpu].N2 + nep_temp_data_.cell_count_sum_cpu[4 * num_bins_transverse];
       } else {
-        nep_data[gpu].M0 =
-          nep_temp_data.cell_count_sum_cpu[(gpu * num_bins_longitudinal - 4) * num_bins_transverse];
-        nep_data[gpu].M1 =
-          nep_temp_data.cell_count_sum_cpu[(gpu * num_bins_longitudinal) * num_bins_transverse];
-        nep_data[gpu].M2 =
-          nep_temp_data
+        nep_data_[gpu].M0 =
+          nep_temp_data_
+            .cell_count_sum_cpu[(gpu * num_bins_longitudinal - 4) * num_bins_transverse];
+        nep_data_[gpu].M1 =
+          nep_temp_data_.cell_count_sum_cpu[(gpu * num_bins_longitudinal) * num_bins_transverse];
+        nep_data_[gpu].M2 =
+          nep_temp_data_
             .cell_count_sum_cpu[((gpu + 1) * num_bins_longitudinal) * num_bins_transverse];
-        nep_data[gpu].N1 = nep_data[gpu].M1 - nep_data[gpu].M0;
-        nep_data[gpu].N4 =
-          nep_temp_data
+        nep_data_[gpu].N1 = nep_data_[gpu].M1 - nep_data_[gpu].M0;
+        nep_data_[gpu].N4 =
+          nep_temp_data_
             .cell_count_sum_cpu[(gpu * num_bins_longitudinal - 2) * num_bins_transverse] -
-          nep_data[gpu].M0;
-        nep_data[gpu].N2 = nep_data[gpu].M2 - nep_data[gpu].M0;
-        nep_data[gpu].N5 =
-          nep_temp_data
+          nep_data_[gpu].M0;
+        nep_data_[gpu].N2 = nep_data_[gpu].M2 - nep_data_[gpu].M0;
+        nep_data_[gpu].N5 =
+          nep_temp_data_
             .cell_count_sum_cpu[((gpu + 1) * num_bins_longitudinal + 2) * num_bins_transverse] -
-          nep_data[gpu].M0;
-        nep_data[gpu].N3 =
-          nep_temp_data
+          nep_data_[gpu].M0;
+        nep_data_[gpu].N3 =
+          nep_temp_data_
             .cell_count_sum_cpu[((gpu + 1) * num_bins_longitudinal + 4) * num_bins_transverse] -
-          nep_data[gpu].M0;
+          nep_data_[gpu].M0;
       }
     }
-    if (nep_data[gpu].N3 > nep_temp_data.num_atoms_per_gpu) {
-      nep_temp_data.num_atoms_per_gpu = nep_data[gpu].N3 * 1.1;
+    if (nep_data_[gpu].N3 > nep_temp_data_.num_atoms_per_gpu) {
+      nep_temp_data_.num_atoms_per_gpu = nep_data_[gpu].N3 * 1.1;
       allocate_memory();
     }
   }
 
   // serial
-  for (int gpu = 0; gpu < paramb.num_gpus; ++gpu) {
-    distribute_position<<<(nep_data[gpu].N3 - 1) / 64 + 1, 64>>>(
+  for (int gpu = 0; gpu < paramb_.num_gpus; ++gpu) {
+    distribute_position<<<(nep_data_[gpu].N3 - 1) / 64 + 1, 64>>>(
       N,
-      nep_temp_data.num_atoms_per_gpu,
-      nep_data[gpu].N1,
-      nep_data[gpu].N2,
-      nep_data[gpu].N3,
-      nep_data[gpu].M0,
-      nep_data[gpu].M1,
-      nep_data[gpu].M2,
-      nep_temp_data.cell_contents.data(),
+      nep_temp_data_.num_atoms_per_gpu,
+      nep_data_[gpu].N1,
+      nep_data_[gpu].N2,
+      nep_data_[gpu].N3,
+      nep_data_[gpu].M0,
+      nep_data_[gpu].M1,
+      nep_data_[gpu].M2,
+      nep_temp_data_.cell_contents.data(),
       type.data(),
       position.data(),
-      nep_temp_data.type.data(),
-      nep_temp_data.position.data());
+      nep_temp_data_.type.data(),
+      nep_temp_data_.position.data());
     GPU_CHECK_KERNEL
 
     CHECK(gpuMemcpy(
-      nep_data[gpu].type.data(),
-      nep_temp_data.type.data(),
-      sizeof(int) * nep_data[gpu].N3,
+      nep_data_[gpu].type.data(),
+      nep_temp_data_.type.data(),
+      sizeof(int) * nep_data_[gpu].N3,
       gpuMemcpyDeviceToDevice));
     for (int d = 0; d < 3; ++d) {
       CHECK(gpuMemcpy(
-        nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu * d,
-        nep_temp_data.position.data() + nep_temp_data.num_atoms_per_gpu * d,
-        sizeof(float) * nep_data[gpu].N3,
+        nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu * d,
+        nep_temp_data_.position.data() + nep_temp_data_.num_atoms_per_gpu * d,
+        sizeof(float) * nep_data_[gpu].N3,
         gpuMemcpyDeviceToDevice));
     }
   }
 
   // parallel
-  for (int gpu = 0; gpu < paramb.num_gpus; ++gpu) {
+  for (int gpu = 0; gpu < paramb_.num_gpus; ++gpu) {
 
 #ifndef ZHEYONG
     CHECK(gpuSetDevice(gpu));
 #endif
 
     find_cell_list(
-      nep_data[gpu].stream,
-      nep_data[gpu].scan,
-      partition_direction,
+      nep_data_[gpu].stream,
+      nep_data_[gpu].scan,
+      partition_direction_,
       rc_cell_list,
       num_bins,
       box,
-      nep_data[gpu].N3,
-      nep_data[gpu].position,
-      nep_data[gpu].cell_count,
-      nep_data[gpu].cell_count_sum,
-      nep_data[gpu].cell_contents);
+      nep_data_[gpu].N3,
+      nep_data_[gpu].position,
+      nep_data_[gpu].cell_count,
+      nep_data_[gpu].cell_count_sum,
+      nep_data_[gpu].cell_contents);
 
     find_neighbor_list_large_box<<<
-      (nep_data[gpu].N5 - nep_data[gpu].N4 - 1) / 64 + 1,
+      (nep_data_[gpu].N5 - nep_data_[gpu].N4 - 1) / 64 + 1,
       64,
       0,
-      nep_data[gpu].stream>>>(
-      paramb,
-      partition_direction,
+      nep_data_[gpu].stream>>>(
+      paramb_,
+      partition_direction_,
       1.0 / rc_cell_list,
-      nep_temp_data.num_atoms_per_gpu,
-      nep_data[gpu].N4,
-      nep_data[gpu].N5,
+      nep_temp_data_.num_atoms_per_gpu,
+      nep_data_[gpu].N4,
+      nep_data_[gpu].N5,
       num_bins[0],
       num_bins[1],
       num_bins[2],
       box,
-      nep_data[gpu].type.data(),
-      nep_data[gpu].cell_count.data(),
-      nep_data[gpu].cell_count_sum.data(),
-      nep_data[gpu].cell_contents.data(),
-      nep_data[gpu].position.data(),
-      nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu,
-      nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu * 2,
-      nep_data[gpu].NN_radial.data(),
-      nep_data[gpu].NL_radial.data(),
-      nep_data[gpu].NN_angular.data(),
-      nep_data[gpu].NL_angular.data());
+      nep_data_[gpu].type.data(),
+      nep_data_[gpu].cell_count.data(),
+      nep_data_[gpu].cell_count_sum.data(),
+      nep_data_[gpu].cell_contents.data(),
+      nep_data_[gpu].position.data(),
+      nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu,
+      nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu * 2,
+      nep_data_[gpu].NN_radial.data(),
+      nep_data_[gpu].NL_radial.data(),
+      nep_data_[gpu].NN_angular.data(),
+      nep_data_[gpu].NL_angular.data(),
+      nep_data_[gpu].neighbor_error.data());
     GPU_CHECK_KERNEL
+    nep_data_[gpu].neighbor_error.copy_to_host_async(
+      neighbor_errors_.data() + gpu, nep_data_[gpu].stream);
+  }
+
+  for (int gpu = 0; gpu < paramb_.num_gpus; ++gpu) {
+#ifndef ZHEYONG
+    CHECK(gpuSetDevice(gpu));
+#endif
+    CHECK(gpuStreamSynchronize(nep_data_[gpu].stream));
+    if (neighbor_errors_[gpu].kind) {
+#ifndef ZHEYONG
+      for (int other = 0; other < paramb_.num_gpus; ++other) {
+        CHECK(gpuSetDevice(other));
+        CHECK(gpuDeviceSynchronize());
+      }
+#endif
+      neighbor_errors_[gpu].check(gpu);
+    }
 
     find_descriptor<use_temperature>
-      <<<(nep_data[gpu].N5 - nep_data[gpu].N4 - 1) / 64 + 1, 64, 0, nep_data[gpu].stream>>>(
+      <<<(nep_data_[gpu].N5 - nep_data_[gpu].N4 - 1) / 64 + 1, 64, 0, nep_data_[gpu].stream>>>(
         temperature,
-        paramb,
-        annmb[gpu],
-        nep_temp_data.num_atoms_per_gpu,
-        nep_data[gpu].N4,
-        nep_data[gpu].N5,
+        paramb_,
+        annmb_[gpu],
+        nep_temp_data_.num_atoms_per_gpu,
+        nep_data_[gpu].N4,
+        nep_data_[gpu].N5,
         box,
-        nep_data[gpu].NN_radial.data(),
-        nep_data[gpu].NL_radial.data(),
-        nep_data[gpu].NN_angular.data(),
-        nep_data[gpu].NL_angular.data(),
-        nep_data[gpu].type.data(),
-        nep_data[gpu].position.data(),
-        nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu,
-        nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu * 2,
-        nep_data[gpu].potential.data(),
-        nep_data[gpu].Fp.data(),
-        nep_data[gpu].virial.data(),
-        nep_data[gpu].sum_fxyz.data());
+        nep_data_[gpu].NN_radial.data(),
+        nep_data_[gpu].NL_radial.data(),
+        nep_data_[gpu].NN_angular.data(),
+        nep_data_[gpu].NL_angular.data(),
+        nep_data_[gpu].type.data(),
+        nep_data_[gpu].position.data(),
+        nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu,
+        nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu * 2,
+        nep_data_[gpu].potential.data(),
+        nep_data_[gpu].Fp.data(),
+        nep_data_[gpu].virial.data(),
+        nep_data_[gpu].sum_fxyz.data());
     GPU_CHECK_KERNEL
 
     find_force_radial<<<
-      (nep_data[gpu].N2 - nep_data[gpu].N1 - 1) / 64 + 1,
+      (nep_data_[gpu].N2 - nep_data_[gpu].N1 - 1) / 64 + 1,
       64,
       0,
-      nep_data[gpu].stream>>>(
-      paramb,
-      annmb[gpu],
-      nep_temp_data.num_atoms_per_gpu,
-      nep_data[gpu].N1,
-      nep_data[gpu].N2,
+      nep_data_[gpu].stream>>>(
+      paramb_,
+      annmb_[gpu],
+      nep_temp_data_.num_atoms_per_gpu,
+      nep_data_[gpu].N1,
+      nep_data_[gpu].N2,
       box,
-      nep_data[gpu].NN_radial.data(),
-      nep_data[gpu].NL_radial.data(),
-      nep_data[gpu].type.data(),
-      nep_data[gpu].position.data(),
-      nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu,
-      nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu * 2,
-      nep_data[gpu].Fp.data(),
-      nep_data[gpu].force.data(),
-      nep_data[gpu].force.data() + nep_temp_data.num_atoms_per_gpu,
-      nep_data[gpu].force.data() + nep_temp_data.num_atoms_per_gpu * 2,
-      nep_data[gpu].virial.data());
+      nep_data_[gpu].NN_radial.data(),
+      nep_data_[gpu].NL_radial.data(),
+      nep_data_[gpu].type.data(),
+      nep_data_[gpu].position.data(),
+      nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu,
+      nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu * 2,
+      nep_data_[gpu].Fp.data(),
+      nep_data_[gpu].force.data(),
+      nep_data_[gpu].force.data() + nep_temp_data_.num_atoms_per_gpu,
+      nep_data_[gpu].force.data() + nep_temp_data_.num_atoms_per_gpu * 2,
+      nep_data_[gpu].virial.data());
     GPU_CHECK_KERNEL
 
     find_partial_force_angular<<<
-      (nep_data[gpu].N5 - nep_data[gpu].N4 - 1) / 64 + 1,
+      (nep_data_[gpu].N5 - nep_data_[gpu].N4 - 1) / 64 + 1,
       64,
       0,
-      nep_data[gpu].stream>>>(
-      paramb,
-      annmb[gpu],
-      nep_temp_data.num_atoms_per_gpu,
-      nep_data[gpu].N4,
-      nep_data[gpu].N5,
+      nep_data_[gpu].stream>>>(
+      paramb_,
+      annmb_[gpu],
+      nep_temp_data_.num_atoms_per_gpu,
+      nep_data_[gpu].N4,
+      nep_data_[gpu].N5,
       box,
-      nep_data[gpu].NN_angular.data(),
-      nep_data[gpu].NL_angular.data(),
-      nep_data[gpu].type.data(),
-      nep_data[gpu].position.data(),
-      nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu,
-      nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu * 2,
-      nep_data[gpu].Fp.data(),
-      nep_data[gpu].sum_fxyz.data(),
-      nep_data[gpu].f12x.data(),
-      nep_data[gpu].f12y.data(),
-      nep_data[gpu].f12z.data());
+      nep_data_[gpu].NN_angular.data(),
+      nep_data_[gpu].NL_angular.data(),
+      nep_data_[gpu].type.data(),
+      nep_data_[gpu].position.data(),
+      nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu,
+      nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu * 2,
+      nep_data_[gpu].Fp.data(),
+      nep_data_[gpu].sum_fxyz.data(),
+      nep_data_[gpu].f12x.data(),
+      nep_data_[gpu].f12y.data(),
+      nep_data_[gpu].f12z.data());
     GPU_CHECK_KERNEL
 
     gpu_find_force_many_body<<<
-      (nep_data[gpu].N2 - nep_data[gpu].N1 - 1) / 64 + 1,
+      (nep_data_[gpu].N2 - nep_data_[gpu].N1 - 1) / 64 + 1,
       64,
       0,
-      nep_data[gpu].stream>>>(
-      nep_temp_data.num_atoms_per_gpu,
-      nep_data[gpu].N1,
-      nep_data[gpu].N2,
+      nep_data_[gpu].stream>>>(
+      nep_temp_data_.num_atoms_per_gpu,
+      nep_data_[gpu].N1,
+      nep_data_[gpu].N2,
       box,
-      nep_data[gpu].NN_angular.data(),
-      nep_data[gpu].NL_angular.data(),
-      nep_data[gpu].f12x.data(),
-      nep_data[gpu].f12y.data(),
-      nep_data[gpu].f12z.data(),
-      nep_data[gpu].position.data(),
-      nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu,
-      nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu * 2,
-      nep_data[gpu].force.data(),
-      nep_data[gpu].force.data() + nep_temp_data.num_atoms_per_gpu,
-      nep_data[gpu].force.data() + nep_temp_data.num_atoms_per_gpu * 2,
-      nep_data[gpu].virial.data());
+      nep_data_[gpu].NN_angular.data(),
+      nep_data_[gpu].NL_angular.data(),
+      nep_data_[gpu].f12x.data(),
+      nep_data_[gpu].f12y.data(),
+      nep_data_[gpu].f12z.data(),
+      nep_data_[gpu].position.data(),
+      nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu,
+      nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu * 2,
+      nep_data_[gpu].force.data(),
+      nep_data_[gpu].force.data() + nep_temp_data_.num_atoms_per_gpu,
+      nep_data_[gpu].force.data() + nep_temp_data_.num_atoms_per_gpu * 2,
+      nep_data_[gpu].virial.data());
     GPU_CHECK_KERNEL
 
-    if (zbl.enabled) {
+    if (zbl_.enabled) {
       find_force_ZBL<<<
-        (nep_data[gpu].N2 - nep_data[gpu].N1 - 1) / 64 + 1,
+        (nep_data_[gpu].N2 - nep_data_[gpu].N1 - 1) / 64 + 1,
         64,
         0,
-        nep_data[gpu].stream>>>(
-        paramb,
-        nep_temp_data.num_atoms_per_gpu,
-        zbl,
-        nep_data[gpu].N1,
-        nep_data[gpu].N2,
+        nep_data_[gpu].stream>>>(
+        paramb_,
+        nep_temp_data_.num_atoms_per_gpu,
+        zbl_,
+        nep_data_[gpu].N1,
+        nep_data_[gpu].N2,
         box,
-        nep_data[gpu].NN_angular.data(),
-        nep_data[gpu].NL_angular.data(),
-        nep_data[gpu].type.data(),
-        nep_data[gpu].position.data(),
-        nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu,
-        nep_data[gpu].position.data() + nep_temp_data.num_atoms_per_gpu * 2,
-        nep_data[gpu].force.data(),
-        nep_data[gpu].force.data() + nep_temp_data.num_atoms_per_gpu,
-        nep_data[gpu].force.data() + nep_temp_data.num_atoms_per_gpu * 2,
-        nep_data[gpu].virial.data(),
-        nep_data[gpu].potential.data());
+        nep_data_[gpu].NN_angular.data(),
+        nep_data_[gpu].NL_angular.data(),
+        nep_data_[gpu].type.data(),
+        nep_data_[gpu].position.data(),
+        nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu,
+        nep_data_[gpu].position.data() + nep_temp_data_.num_atoms_per_gpu * 2,
+        nep_data_[gpu].force.data(),
+        nep_data_[gpu].force.data() + nep_temp_data_.num_atoms_per_gpu,
+        nep_data_[gpu].force.data() + nep_temp_data_.num_atoms_per_gpu * 2,
+        nep_data_[gpu].virial.data(),
+        nep_data_[gpu].potential.data());
       GPU_CHECK_KERNEL
     }
   }
@@ -1618,7 +1631,7 @@ void NEP_MULTIGPU::compute_impl(
 #ifdef ZHEYONG
   CHECK(gpuDeviceSynchronize());
 #else
-  for (int gpu = 0; gpu < paramb.num_gpus; ++gpu) {
+  for (int gpu = 0; gpu < paramb_.num_gpus; ++gpu) {
     CHECK(gpuSetDevice(gpu));
     CHECK(gpuDeviceSynchronize());
   }
@@ -1627,39 +1640,39 @@ void NEP_MULTIGPU::compute_impl(
   CHECK(gpuSetDevice(0));
 
   // serial
-  for (int gpu = 0; gpu < paramb.num_gpus; ++gpu) {
+  for (int gpu = 0; gpu < paramb_.num_gpus; ++gpu) {
     CHECK(gpuMemcpy(
-      nep_temp_data.potential.data() + nep_data[gpu].N1,
-      nep_data[gpu].potential.data() + nep_data[gpu].N1,
-      sizeof(double) * (nep_data[gpu].N2 - nep_data[gpu].N1),
+      nep_temp_data_.potential.data() + nep_data_[gpu].N1,
+      nep_data_[gpu].potential.data() + nep_data_[gpu].N1,
+      sizeof(double) * (nep_data_[gpu].N2 - nep_data_[gpu].N1),
       gpuMemcpyDeviceToDevice));
 
     for (int d = 0; d < 3; ++d) {
       CHECK(gpuMemcpy(
-        nep_temp_data.force.data() + nep_data[gpu].N1 + nep_temp_data.num_atoms_per_gpu * d,
-        nep_data[gpu].force.data() + nep_data[gpu].N1 + nep_temp_data.num_atoms_per_gpu * d,
-        sizeof(double) * (nep_data[gpu].N2 - nep_data[gpu].N1),
+        nep_temp_data_.force.data() + nep_data_[gpu].N1 + nep_temp_data_.num_atoms_per_gpu * d,
+        nep_data_[gpu].force.data() + nep_data_[gpu].N1 + nep_temp_data_.num_atoms_per_gpu * d,
+        sizeof(double) * (nep_data_[gpu].N2 - nep_data_[gpu].N1),
         gpuMemcpyDeviceToDevice));
     }
 
     for (int d = 0; d < 9; ++d) {
       CHECK(gpuMemcpy(
-        nep_temp_data.virial.data() + nep_data[gpu].N1 + nep_temp_data.num_atoms_per_gpu * d,
-        nep_data[gpu].virial.data() + nep_data[gpu].N1 + nep_temp_data.num_atoms_per_gpu * d,
-        sizeof(double) * (nep_data[gpu].N2 - nep_data[gpu].N1),
+        nep_temp_data_.virial.data() + nep_data_[gpu].N1 + nep_temp_data_.num_atoms_per_gpu * d,
+        nep_data_[gpu].virial.data() + nep_data_[gpu].N1 + nep_temp_data_.num_atoms_per_gpu * d,
+        sizeof(double) * (nep_data_[gpu].N2 - nep_data_[gpu].N1),
         gpuMemcpyDeviceToDevice));
     }
 
-    collect_properties<<<(nep_data[gpu].N2 - nep_data[gpu].N1 - 1) / 64 + 1, 64>>>(
+    collect_properties<<<(nep_data_[gpu].N2 - nep_data_[gpu].N1 - 1) / 64 + 1, 64>>>(
       N,
-      nep_temp_data.num_atoms_per_gpu,
-      nep_data[gpu].N1,
-      nep_data[gpu].N2,
-      nep_data[gpu].M1,
-      nep_temp_data.cell_contents.data(),
-      nep_temp_data.force.data(),
-      nep_temp_data.potential.data(),
-      nep_temp_data.virial.data(),
+      nep_temp_data_.num_atoms_per_gpu,
+      nep_data_[gpu].N1,
+      nep_data_[gpu].N2,
+      nep_data_[gpu].M1,
+      nep_temp_data_.cell_contents.data(),
+      nep_temp_data_.force.data(),
+      nep_temp_data_.potential.data(),
+      nep_temp_data_.virial.data(),
       force.data(),
       potential.data(),
       virial.data());

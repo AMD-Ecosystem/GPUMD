@@ -27,18 +27,21 @@ class NEP_Spin_MultiGPU : public Spin_Potential
 public:
   NEP_Spin_MultiGPU(int devices, const char* model, int atoms, int direction);
   ~NEP_Spin_MultiGPU() override;
-  using Potential::compute;
   void compute(
+    const int,
     Box&,
     const GPU_Vector<int>&,
     const GPU_Vector<double>&,
     GPU_Vector<double>&,
     GPU_Vector<double>&,
-    GPU_Vector<double>&) override
+    GPU_Vector<double>&,
+    const std::vector<Group>&,
+    const float) override
   {
     PRINT_INPUT_ERROR("NEP_Spin requires spin inputs.");
   }
   void compute(
+    const int n,
     Box&,
     const GPU_Vector<int>&,
     const GPU_Vector<double>&,
@@ -59,6 +62,9 @@ private:
     GPU_Vector<double> position, spin, energy, force, virial, mforce;
     int start = 0, size = 0, first = 0, owned = 0, global_first = 0;
     void resize(int count);
+    void compute(int gpu, bool repartition, const Box& box);
+    void
+    copy_planes(int gpu, const GPU_Vector<double>& src, int planes, int offset, double* dst) const;
   };
   int devices_, atoms_, direction_;
   std::vector<std::unique_ptr<Domain>> domains_;

@@ -24,21 +24,19 @@ Major contributors:
 ------------------------------------------------------------------------------*/
 
 #include "ensemble_npt_scr.cuh"
-#include "npt_utilities.cuh"
 #include "svr_utilities.cuh"
 #include "utilities/common.cuh"
 #include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
 #include "utilities/read_file.cuh"
 #include <chrono>
-#include <cstring>
 
 void Ensemble_NPT_SCR::initialize_rng()
 {
 #ifdef DEBUG
-  rng = std::mt19937(12345678);
+  rng_ = std::mt19937(12345678);
 #else
-  rng = std::mt19937(std::chrono::system_clock::now().time_since_epoch().count());
+  rng_ = std::mt19937(std::chrono::system_clock::now().time_since_epoch().count());
 #endif
 };
 
@@ -393,53 +391,32 @@ static void cpu_pressure_triclinic(
 
 void Ensemble_NPT_SCR::compute1(
   const double time_step,
-  const int step,
-  const int number_of_steps,
+  const int,
+  const int,
   const std::vector<Group>& group,
-  Box& box,
+  Box&,
   Atom& atom,
-  GPU_Vector<double>& thermo)
+  GPU_Vector<double>&)
 {
-  velocity_verlet(
-    true,
-    time_step,
-    group,
-    atom.mass,
-    atom.force_per_atom,
-    atom.position_per_atom,
-    atom.velocity_per_atom);
+  velocity_verlet(true, time_step, group, atom);
 }
 
 void Ensemble_NPT_SCR::compute2(
   const double time_step,
-  const int step,
-  const int number_of_steps,
+  const int,
+  const int,
   const std::vector<Group>& group,
   Box& box,
   Atom& atom,
   GPU_Vector<double>& thermo,
-  Force& force)
+  Force&)
 {
   const int number_of_atoms = atom.number_of_atoms;
 
-  velocity_verlet(
-    false,
-    time_step,
-    group,
-    atom.mass,
-    atom.force_per_atom,
-    atom.position_per_atom,
-    atom.velocity_per_atom);
+  velocity_verlet(false, time_step, group, atom);
 
   int N_fixed = (fixed_group == -1) ? 0 : group[fixed_grouping_method].cpu_size[fixed_group];
-  find_thermo(
-    box.get_volume(),
-    group,
-    atom.mass,
-    atom.potential_per_atom,
-    atom.velocity_per_atom,
-    atom.virial_per_atom,
-    thermo);
+  find_thermo(box.get_volume(), group, atom, thermo);
 
   // Temperature and pressure use the same thermo result. Copy them together
   // to avoid a second blocking device-to-host transfer in every step.
@@ -450,24 +427,19 @@ void Ensemble_NPT_SCR::compute2(
   int ndeg = 3 * (number_of_atoms - N_fixed);
   ek *= ndeg * K_B * 0.5;
   double sigma = ndeg * K_B * temperature * 0.5;
-  double factor = resamplekin(ek, sigma, ndeg, temperature_coupling, rng);
+  double factor = resamplekin(ek, sigma, ndeg, temperature_coupling, rng_);
   factor = sqrt(factor / ek);
   scale_velocity_global(factor, atom.velocity_per_atom);
 
   if (num_target_pressure_components == 1) {
     double scale_factor;
     cpu_pressure_isotropic(
-      rng, box, temperature, target_pressure, pressure_coupling, cpu_thermo + 2, scale_factor);
-    gpu_pressure_isotropic<<<(number_of_atoms - 1) / 128 + 1, 128>>>(
-      number_of_atoms,
-      scale_factor,
-      atom.position_per_atom.data(),
-      atom.position_per_atom.data() + number_of_atoms,
-      atom.position_per_atom.data() + number_of_atoms * 2);
+      rng_, box, temperature, target_pressure, pressure_coupling, cpu_thermo + 2, scale_factor);
+    scale_positions_npt(atom, &scale_factor);
   } else if (num_target_pressure_components == 3) {
     double scale_factor[3];
     cpu_pressure_orthogonal(
-      rng,
+      rng_,
       deform_x,
       deform_y,
       deform_z,
@@ -477,19 +449,11 @@ void Ensemble_NPT_SCR::compute2(
       pressure_coupling,
       cpu_thermo + 2,
       scale_factor);
-    gpu_pressure_orthogonal<<<(number_of_atoms - 1) / 128 + 1, 128>>>(
-      number_of_atoms,
-      scale_factor[0],
-      scale_factor[1],
-      scale_factor[2],
-      atom.position_per_atom.data(),
-      atom.position_per_atom.data() + number_of_atoms,
-      atom.position_per_atom.data() + number_of_atoms * 2);
-    GPU_CHECK_KERNEL
+    scale_positions_npt(atom, scale_factor);
   } else {
     double mu[9];
     cpu_pressure_triclinic(
-      rng,
+      rng_,
       deform_x,
       deform_y,
       deform_z,
@@ -502,19 +466,6 @@ void Ensemble_NPT_SCR::compute2(
       pressure_coupling,
       cpu_thermo + 2,
       mu);
-    gpu_pressure_triclinic<<<(number_of_atoms - 1) / 128 + 1, 128>>>(
-      number_of_atoms,
-      mu[0],
-      mu[1],
-      mu[2],
-      mu[3],
-      mu[4],
-      mu[5],
-      mu[6],
-      mu[7],
-      mu[8],
-      atom.position_per_atom.data(),
-      atom.position_per_atom.data() + number_of_atoms,
-      atom.position_per_atom.data() + number_of_atoms * 2);
+    scale_positions_npt(atom, mu);
   }
 }

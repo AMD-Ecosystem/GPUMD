@@ -30,7 +30,6 @@ Major contributors:
 #include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
 #include "utilities/read_file.cuh"
-#include <cstring>
 
 namespace
 {
@@ -87,7 +86,7 @@ __global__ void gpu_find_msd(
 {
   int tid = threadIdx.x;
   int bid = blockIdx.x;
-  int size_sum = bid * num_atoms;
+  const size_t size_sum = static_cast<size_t>(bid) * num_atoms;
   int number_of_rounds = (num_atoms - 1) / 128 + 1;
   __shared__ double s_msd_x[128];
   __shared__ double s_msd_y[128];
@@ -158,7 +157,7 @@ __global__ void gpu_find_msd_per_group(
   // Need the size_sum! Sum 0 to l, 1 to l, etc.
   int tid = threadIdx.x;
   int bid = blockIdx.x;
-  int size_sum = bid * num_atoms;
+  const size_t size_sum = static_cast<size_t>(bid) * num_atoms;
   int number_of_rounds = (num_atoms - 1) / blockDim.x + 1; // rounds needed to sum over all atoms
 
   for (int round = 0; round < number_of_rounds; ++round) {
@@ -192,11 +191,11 @@ __global__ void gpu_find_msd_per_group(
 void MSD::pre_run(
   const int number_of_steps,
   const double time_step,
-  Integrate& integrate,
+  Integrate&,
   std::vector<Group>& groups,
   Atom& atom,
   Box& box,
-  Force& force)
+  Force&)
 {
   if (!compute_)
     return;
@@ -213,22 +212,7 @@ void MSD::pre_run(
   } else if (msd_over_all_groups_) {
     num_atoms_ = atom.number_of_atoms;
     num_groups_ = groups[grouping_method_].number;
-    num_atoms_per_group_.resize(num_groups_);
-    group_per_atom_cpu_.resize(num_atoms_);
-    group_per_atom_gpu_.resize(num_atoms_);
-
-    for (int i = 0; i < num_groups_; i++) {
-      int atoms_in_group = groups[grouping_method_].cpu_size[i];
-      int group_offset = groups[grouping_method_].cpu_size_sum[i];
-      num_atoms_per_group_[i] = atoms_in_group;
-
-      for (int j = 0; j < atoms_in_group; j++) {
-        int atom_id = groups[grouping_method_].cpu_contents[group_offset + j];
-        group_per_atom_cpu_[atom_id] = i;
-      }
-    }
-    group_per_atom_gpu_.copy_from_host(group_per_atom_cpu_.data());
-
+    num_atoms_per_group_ = groups[grouping_method_].cpu_size;
   } else {
     num_atoms_per_group_.resize(1);
     num_atoms_ = groups[grouping_method_].cpu_size[group_id_];
@@ -240,32 +224,29 @@ void MSD::pre_run(
   dt_in_ps_ = dt_in_natural_units_ * TIME_UNIT_CONVERSION / 1000.0;
   for (int i = 0; i < 9; ++i)
     cpu_h_[i] = box.cpu_h[i];
-  x_.resize(num_atoms_ * num_correlation_steps_);
-  y_.resize(num_atoms_ * num_correlation_steps_);
-  z_.resize(num_atoms_ * num_correlation_steps_);
-  msdx_.resize(num_correlation_steps_ * num_groups_, 0.0, Memory_Type::managed);
-  msdy_.resize(num_correlation_steps_ * num_groups_, 0.0, Memory_Type::managed);
-  msdz_.resize(num_correlation_steps_ * num_groups_, 0.0, Memory_Type::managed);
-  msdx_out_.resize(num_correlation_steps_ * num_groups_, 0.0, Memory_Type::managed);
-  msdy_out_.resize(num_correlation_steps_ * num_groups_, 0.0, Memory_Type::managed);
-  msdz_out_.resize(num_correlation_steps_ * num_groups_, 0.0, Memory_Type::managed);
+  x_.resize(static_cast<size_t>(num_atoms_) * num_correlation_steps_);
+  y_.resize(static_cast<size_t>(num_atoms_) * num_correlation_steps_);
+  z_.resize(static_cast<size_t>(num_atoms_) * num_correlation_steps_);
+  msdx_.resize(num_correlation_steps_ * num_groups_, 0.0);
+  msdy_.resize(num_correlation_steps_ * num_groups_, 0.0);
+  msdz_.resize(num_correlation_steps_ * num_groups_, 0.0);
+  msdx_out_.resize(msdx_.size());
+  msdy_out_.resize(msdy_.size());
+  msdz_out_.resize(msdz_.size());
 
   num_time_origins_ = 0;
 }
 
 void MSD::end_of_step(
-  const int number_of_steps,
-  int step,
-  const int fixed_group,
-  const int move_group,
-  const double global_time,
-  const double temperature,
-  Integrate& integrate,
-  Box& box,
+  const int,
+  const int step,
+  const double,
+  Integrate&,
   std::vector<Group>& groups,
-  GPU_Vector<double>& thermo,
   Atom& atom,
-  Force& force)
+  Box&,
+  GPU_Vector<double>&,
+  Force&)
 {
   if (!compute_)
     return;
@@ -274,7 +255,7 @@ void MSD::end_of_step(
 
   const int sample_step = step / sample_interval_;
   const int correlation_step = sample_step % num_correlation_steps_;
-  const int step_offset = correlation_step * num_atoms_;
+  const size_t step_offset = static_cast<size_t>(correlation_step) * num_atoms_;
   const int number_of_atoms_total = atom.number_of_atoms;
 
   // copy the position data at the current step to appropriate place
@@ -312,7 +293,7 @@ void MSD::end_of_step(
         num_groups_,
         correlation_step,
         num_correlation_steps_,
-        group_per_atom_gpu_.data(),
+        groups[grouping_method_].label.data(),
         x_.data() + step_offset,
         y_.data() + step_offset,
         z_.data() + step_offset,
@@ -350,7 +331,9 @@ void MSD::end_of_step(
 
 void MSD::write(const char* filename)
 {
-  CHECK(gpuDeviceSynchronize()); // needed for pre-Pascal GPU
+  msdx_.copy_to_host(msdx_out_.data());
+  msdy_.copy_to_host(msdy_out_.data());
+  msdz_.copy_to_host(msdz_out_.data());
 
   std::vector<double> sdc_x(num_correlation_steps_ * num_groups_, 0.0);
   std::vector<double> sdc_y(num_correlation_steps_ * num_groups_, 0.0);
@@ -369,9 +352,9 @@ void MSD::write(const char* filename)
 
     int group_index = group_id * num_correlation_steps_;
     for (int nc = group_index + 0; nc < group_index + num_correlation_steps_; nc++) {
-      msdx_out_[nc] = msdx_[nc] * msd_scaler;
-      msdy_out_[nc] = msdy_[nc] * msd_scaler;
-      msdz_out_[nc] = msdz_[nc] * msd_scaler;
+      msdx_out_[nc] *= msd_scaler;
+      msdy_out_[nc] *= msd_scaler;
+      msdz_out_[nc] *= msd_scaler;
     }
 
     const double dt2inv = 0.5 / dt_in_natural_units_;
@@ -441,13 +424,7 @@ void MSD::write(const char* filename)
   fclose(fid);
 }
 
-void MSD::post_run(
-  Atom& atom,
-  Box& box,
-  Integrate& integrate,
-  const int number_of_steps,
-  const double time_step,
-  const double temperature)
+void MSD::post_run(const int, const double, Integrate&, Atom&, Box&)
 {
   if (!compute_)
     return;
@@ -524,7 +501,7 @@ void MSD::parse(const std::vector<std::string>& tokens, const std::vector<Group>
       if (grouping_method_ < 0) {
         PRINT_INPUT_ERROR("Grouping method should >= 0.");
       }
-      if (grouping_method_ >= groups.size()) {
+      if (static_cast<size_t>(grouping_method_) >= groups.size()) {
         PRINT_INPUT_ERROR("Grouping method should < number of grouping methods.");
       }
       printf("    will compute MSD for all groups in grouping %d.\n", grouping_method_);

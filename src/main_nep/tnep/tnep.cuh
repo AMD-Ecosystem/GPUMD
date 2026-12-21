@@ -23,7 +23,6 @@
 #include "utilities/common.cuh"
 #include "utilities/gpu_vector.cuh"
 #include <memory>
-class Dataset;
 
 struct TNEP_Data {
   GPU_Vector<float> descriptors; // descriptors
@@ -53,6 +52,7 @@ public:
   struct ParaMB {
     float rc_radial[NUM_ELEMENTS];  // radial cutoff
     float rc_angular[NUM_ELEMENTS]; // angular cutoff
+    int smooth_cutoff = 1;
     int basis_size_radial = 0;
     int basis_size_angular = 0;
     int n_max_radial = 0;  // n_radial = 0, 1, 2, ..., n_max_radial
@@ -92,7 +92,7 @@ public:
   void print_training_header() override;
   void report_error(const TrainingReport& report) override;
   void predict(float* parameters) override;
-  Parameters& get_parameters() override { return *model_parameters; }
+  Parameters& get_parameters() override { return *model_parameters_; }
 
   void initialize_parameters(
     std::mt19937& rng, std::vector<float>& mu, std::vector<float>& sigma) override;
@@ -111,25 +111,25 @@ private:
     std::vector<Dataset>& dataset,
     bool calculate_q_scaler,
     int deviceCount);
-  std::unique_ptr<TNEP_Parameters> model_parameters;
-  std::unique_ptr<NEP_Training> training;
-  std::vector<float> fitness_tensor;
-  NEP_Batch_Data<TNEP_Atomic_Dataset> atomic_data;
+  std::unique_ptr<TNEP_Parameters> model_parameters_;
+  std::unique_ptr<NEP_Training> training_;
+  std::vector<float> fitness_tensor_;
+  NEP_Batch_Data<TNEP_Atomic_Dataset> atomic_data_;
   std::vector<float> get_rmse(Dataset& dataset, bool use_weight, int device_id);
-  NEP_Neighbor neighbor[16];
-  ParaMB paramb;
-  ANN annmb[16];
-  TNEP_Data nep_data[16];
+  NEP_Neighbor neighbor_[16];
+  ParaMB paramb_;
+  ANN annmb_[16];
+  TNEP_Data nep_data_[16];
 
   struct Compiled_Kernel {
     NEP_Compile library;
     NEP_Compiled_Kernels common;
     using AnnNepFunction =
-      int (*)(int, const int*, const float*, const float*, const float*, double*, float*);
+      void (*)(int, const int*, const float*, const float*, const float*, double*, float*);
     using AnnTnepPolFunction =
-      int (*)(int, const int*, const float*, const float*, const float*, float*, float*);
-    AnnNepFunction ann_nep_ = nullptr;
-    AnnTnepPolFunction ann_tnep_pol_ = nullptr;
+      void (*)(int, const int*, const float*, const float*, const float*, float*, float*);
+    NEP_Compiled_Function<AnnNepFunction> ann_nep_;
+    NEP_Compiled_Function<AnnTnepPolFunction> ann_tnep_pol_;
     bool valid = false;
     explicit Compiled_Kernel(const NEP_Compile_Config& config);
     bool is_valid() const { return valid; }

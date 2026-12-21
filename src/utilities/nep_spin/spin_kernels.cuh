@@ -17,12 +17,16 @@
 // gradients.
 #pragma once
 #include "model/box.cuh"
-#include "spin_math.cuh"
-#include "spin_storage.cuh"
-#include "utilities/gpu_macro.cuh"
+#include "utilities/nep_spin/spin_math.cuh"
+#include "utilities/nep_spin/spin_storage.cuh"
+#include "utilities/nep_spin/spin_traits.cuh"
 #include "utilities/nep_spin/spin_warp.cuh"
-#include <type_traits>
-#include <utility>
+#ifndef __CUDACC_RTC__
+#include "utilities/gpu_macro.cuh"
+#define NEP_SPIN_KERNEL static __global__
+#else
+#define NEP_SPIN_KERNEL static __device__ __forceinline__
+#endif
 
 namespace nep_spin
 {
@@ -95,7 +99,7 @@ __device__ __forceinline__ void add_harmonic(int lmax, const Real* x, SpinValue<
 
 template <class Real, size_t... I>
 __device__ __forceinline__ void
-spherical_terms(int lmax, const Real* x, SpinValue<Real>* y, std::index_sequence<I...>)
+spherical_terms(int lmax, const Real* x, SpinValue<Real>* y, spin_traits::index_sequence<I...>)
 {
   int ordered[] = {0, (add_harmonic<I>(lmax, x, y), 0)...};
   (void)ordered;
@@ -112,13 +116,13 @@ __device__ __forceinline__ void add_harmonic_derivative(int count, SpinValue<Rea
 
 template <int H, class Real, size_t... I>
 __device__ __forceinline__ void
-spherical_derivatives(int count, SpinValue<Real>* y, std::index_sequence<I...>)
+spherical_derivatives(int count, SpinValue<Real>* y, spin_traits::index_sequence<I...>)
 {
   int ordered[] = {0, (add_harmonic_derivative<I, H>(count, y), 0)...};
   (void)ordered;
 }
 using HarmonicDerivativeIndices =
-  std::make_index_sequence<sizeof(harmonic_derivatives) / sizeof(HarmonicDerivative)>;
+  spin_traits::make_index_sequence<sizeof(harmonic_derivatives) / sizeof(HarmonicDerivative)>;
 
 template <bool Gradients, class Layout, class Real>
 __device__ __forceinline__ void spherical(Layout v, const Real* x, SpinValue<Real>* y)
@@ -130,7 +134,8 @@ __device__ __forceinline__ void spherical(Layout v, const Real* x, SpinValue<Rea
     else
       y[i].value = 0;
   }
-  spherical_terms(v.lmax, x, y, std::make_index_sequence<sizeof(harmonics) / sizeof(Harmonic)>{});
+  spherical_terms(
+    v.lmax, x, y, spin_traits::make_index_sequence<sizeof(harmonics) / sizeof(Harmonic)>{});
   if (Gradients)
     spherical_derivatives<Layout::harmonic_capacity>(
       (v.lmax + 1) * (v.lmax + 1), y, HarmonicDerivativeIndices{});
@@ -146,7 +151,7 @@ apply_harmonic_gradient(const Real* coeff, const Real* y, Real* grad)
 
 template <int H, class Real, size_t... I>
 __device__ __forceinline__ void
-harmonic_pull(const Real* coeff, const Real* y, Real* grad, std::index_sequence<I...>)
+harmonic_pull(const Real* coeff, const Real* y, Real* grad, spin_traits::index_sequence<I...>)
 {
   int ordered[] = {0, (apply_harmonic_gradient<I, H>(coeff, y, grad), 0)...};
   (void)ordered;
@@ -235,26 +240,18 @@ __device__ inline void displacement(
       r[d] = delta[d];
   }
 }
-// Contract the shared angular coefficients with the channel mix once per model evaluation.
-// B[p,c,k] = sum_a angular[p,a,k] mix[a,c]; reuse B in forward and adjoint kernels.
+// Copy independent per-pair spin radial coefficients into the active evaluation precision.
 template <class Real>
-static __global__ void contract_radial(
-  int count, int channels, int na, int basis, const float* angular, const float* mix, Real* result)
+static __global__ void copy_spin_radial(int count, const float* src, Real* dst)
 {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= count)
-    return;
-  const int k = i % (basis + 1), c = (i / (basis + 1)) % channels;
-  const int pair = i / ((basis + 1) * channels);
-  Real value = 0;
-  for (int a = 0; a <= na; ++a)
-    value += Real(angular[(pair * (na + 1) + a) * (basis + 1) + k]) * mix[a * channels + c];
-  result[i] = value;
+  if (i < count)
+    dst[i] = Real(src[i]);
 }
 // Materialize only the contracted value and derivative, not the much larger
 // basis/harmonic tables. All channels and both passes share each edge evaluation.
 template <class Layout, int Basis>
-static __global__ void cache_radial_edges(
+NEP_SPIN_KERNEL void cache_radial_edges(
   int n,
   int plane,
   int types,
@@ -294,6 +291,28 @@ static __global__ void cache_radial_edges(
     cache[size_t(2 * c + 1) * plane + slot] = derivative;
   }
 }
+
+template <class Real>
+struct ChannelSum {
+  const int& channel_count;
+  const Real* const& coefficients;
+  const int& pair;
+  const int& channels;
+  const int& first_channel;
+  const int& basis;
+  Real* weights;
+  Real* derivatives;
+
+  __device__ __host__ __forceinline__ void operator()(int k, Real f, Real df) const
+  {
+    for (int c = 0; c < channel_count; ++c) {
+      const Real mix = coefficients[(pair * channels + first_channel + c) * (basis + 1) + k];
+      weights[c] += f * mix;
+      derivatives[c] += df * mix;
+    }
+  }
+};
+
 template <bool StageBasis = false, class Layout, class Real>
 __device__ inline void radial(
   Layout v,
@@ -318,11 +337,8 @@ __device__ inline void radial(
   const Real inv = Real(1) / cutoff;
   find_fc_and_fcp(Real(cutoff), inv, distance, fc, fcp);
   weight = derivative = 0;
-  const Real* mix = coefficients + (pair * channels + c) * (basis + 1);
-  auto accumulate = [&](int k, Real f, Real df) {
-    weight += f * mix[k];
-    derivative += df * mix[k];
-  };
+  const ChannelSum<Real> accumulate{
+    1, coefficients, pair, channels, c, basis, &weight, &derivative};
   if (StageBasis) {
     Real fn[17], fnp[17];
     find_fn_and_fnp(basis, inv, distance, fc, fcp, fn, fnp);
@@ -334,7 +350,7 @@ __device__ inline void radial(
 }
 
 template <class Layout>
-struct CenterMomentRows : std::false_type {
+struct CenterMomentRows : spin_traits::false_type {
 };
 
 template <class Layout>
@@ -344,6 +360,62 @@ static __device__ __forceinline__ size_t moment_index(Layout const& v, int n, in
                                          : size_t(c * v.components + m) * n + i;
 }
 
+template <bool StoreRadial, class Layout, class Real>
+struct EdgeBasis {
+  Layout v;
+  int n;
+  int i;
+  int c;
+  int types;
+  int basis;
+  const Box& box;
+  const int* type;
+  const int* active;
+  const double* positions;
+  const double* spins;
+  const int* nl;
+  const double* edges;
+  int plane;
+  const float* cutoffs;
+  const Real* coefficients;
+  RadialEdge<Real>* radial_edges;
+
+  __device__ __forceinline__ bool
+  evaluate(int neighbor, SpinValue<Real>* y, SpinValue<Real>* phi_j, Real& weight) const
+  {
+    Real s[3];
+    int slot = neighbor * n + i, j = nl[slot], pair = type[i] * types + type[j];
+    Real r[3], u[3];
+    displacement(n, i, j, slot, box, positions, edges, plane, r);
+    Real distance = sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+    if (distance >= cutoffs[pair])
+      return false;
+    for (int d = 0; d < 3; ++d)
+      u[d] = r[d] / distance;
+    spherical<false>(v, u, y);
+    read_spin(n, j, type, active, spins, s);
+    primitives_at<false>(v, s, phi_j);
+    Real derivative;
+    radial(
+      v,
+      slot,
+      plane,
+      c,
+      v.channels,
+      basis,
+      pair,
+      cutoffs[pair],
+      distance,
+      coefficients,
+      weight,
+      derivative);
+    if (StoreRadial && radial_edges)
+      radial_edges[radial_edge_index<Layout::tile>(n, v.channels, i, c, neighbor)] = {
+        weight, derivative};
+    return true;
+  }
+};
+
 template <
   bool WarpDensity = false,
   bool StoreRadial = false,
@@ -351,12 +423,11 @@ template <
   class Layout,
   class Real = float,
   class Output = float>
-static __global__ void descriptors(
+NEP_SPIN_KERNEL void descriptors(
   Layout v,
   int n,
   int structural_dim,
   int types,
-  int na,
   int basis,
   Box box,
   const int* type,
@@ -407,49 +478,36 @@ static __global__ void descriptors(
   SpinValue<Real> phi_i[Layout::spin_capacity];
   read_spin(n, i, type, active, spins, s);
   primitives_at<false>(v, s, phi_i);
-  const float* weights = parameters + (na + 1) * v.channels;
+  const float* weights = parameters + types * types * v.channels * (basis + 1);
   const float* center = weights + v.path_count * v.channels;
   Real density[WarpDensity ? 1 : geometry][WarpDensity ? 1 : spin] = {};
   Real sums[WarpDensity ? (elements + lanes - 1) / lanes : 1] = {};
   const int geometry_count = (v.lmax + 1) * (v.lmax + 1);
-  auto edge_basis = [&](int neighbor, SpinValue<Real>* y, SpinValue<Real>* phi_j, Real& weight) {
-    int slot = neighbor * n + i, j = nl[slot], pair = type[i] * types + type[j];
-    Real r[3], u[3];
-    displacement(n, i, j, slot, box, positions, edges, plane, r);
-    Real distance = sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
-    if (distance >= cutoffs[pair])
-      return false;
-    for (int d = 0; d < 3; ++d)
-      u[d] = r[d] / distance;
-    spherical<false>(v, u, y);
-    read_spin(n, j, type, active, spins, s);
-    primitives_at<false>(v, s, phi_j);
-    Real derivative;
-    radial(
-      v,
-      slot,
-      plane,
-      c,
-      v.channels,
-      basis,
-      pair,
-      cutoffs[pair],
-      distance,
-      coefficients,
-      weight,
-      derivative);
-    if (StoreRadial && radial_edges)
-      radial_edges[radial_edge_index<Layout::tile>(n, v.channels, i, c, neighbor)] = {
-        weight, derivative};
-    return true;
-  };
+  const EdgeBasis<StoreRadial, Layout, Real> edge{
+    v,
+    n,
+    i,
+    c,
+    types,
+    basis,
+    box,
+    type,
+    active,
+    positions,
+    spins,
+    nl,
+    edges,
+    plane,
+    cutoffs,
+    coefficients,
+    radial_edges};
   const int count = nn[i];
   for (int base = 0; base < (WarpDensity ? count : count - lane); base += lanes) {
     SpinValue<Real> y[geometry], phi_j[spin];
     Real weight;
     const int neighbor = base + lane;
     const bool inside =
-      (!WarpDensity || neighbor < count) && edge_basis(neighbor, y, phi_j, weight);
+      (!WarpDensity || neighbor < count) && edge.evaluate(neighbor, y, phi_j, weight);
     if (WarpDensity) {
       // Load one edge per lane, then distribute the density matrix over registers.
 #pragma unroll
@@ -562,12 +620,12 @@ static __global__ void descriptors(
 }
 
 template <class Layout>
-__device__ __forceinline__ Term force_term(Layout v, int i, std::false_type)
+__device__ __forceinline__ Term force_term(Layout v, int i, spin_traits::false_type)
 {
   return v.term(i);
 }
 template <class Layout>
-__device__ __forceinline__ Term force_term(Layout v, int i, std::true_type)
+__device__ __forceinline__ Term force_term(Layout v, int i, spin_traits::true_type)
 {
   return v.quadratic_term(i);
 }
@@ -589,12 +647,11 @@ template <
   bool ReadRadial = false,
   bool CandidateWeights = false,
   class Real = float>
-static __global__ void forces(
+NEP_SPIN_KERNEL void forces(
   Layout v,
   int n,
   int structural_dim,
   int types,
-  int na,
   int basis,
   Box box,
   const int* type,
@@ -624,7 +681,7 @@ static __global__ void forces(
   // A single channel reuses less geometry; cap its live density matrix at 2 KiB.
   constexpr bool single_pull = Layout::tile == SpinProjection::width &&
                                Layout::harmonic_capacity * Layout::spin_capacity <= 512;
-  constexpr bool direct_pull = !Quadratic && std::is_same<Real, float>::value &&
+  constexpr bool direct_pull = !Quadratic && spin_traits::is_same<Real, float>::value &&
                                (FuseChannels || (CenterVirial && single_pull));
   static_assert(
     !FuseChannels || Quadratic || direct_pull, "channel fusion requires a tiled adjoint");
@@ -681,7 +738,7 @@ static __global__ void forces(
   constexpr int neighbor_offset = 4 * harmonics_per_channel;
   constexpr int adjoint_size = neighbor_offset + 9 * harmonics_per_channel;
   __shared__ volatile Real edge_pull[Quadratic ? adjoint_size * groups * channels : 1];
-  const float* weights = parameters + (na + 1) * v.channels;
+  const float* weights = parameters + types * types * v.channels * (basis + 1);
   const float* center = weights + v.path_count * v.channels;
   // Reuse each edge geometry across the channels in this batch.
   for (int channel = 0; channel < channel_count; ++channel) {
@@ -737,12 +794,8 @@ static __global__ void forces(
         Real* center_row = center_coeff + group * elements;
         for (int m = lane; m < elements; m += Layout::tile) {
           Real local = 0, neighbor = 0;
-          const int output = transpose.for_each_pair<CandidateWeights>(
-            m, c, v.channels, weights, [&](int input, float center_weight, float neighbor_weight) {
-              const Real adjoint = pull[input];
-              local += adjoint * center_weight;
-              neighbor += adjoint * neighbor_weight;
-            });
+          const int output = transpose.project_pair<CandidateWeights>(
+            m, c, v.channels, weights, pull, local, neighbor);
           const int g = output / spin, a = output % spin;
           center_row[output] = local;
           density[g * row_size + a] = neighbor;
@@ -791,11 +844,12 @@ static __global__ void forces(
     } else if (!Quadratic || lane == 0) {
       const int first = shared_density ? adjoint_order[lane] : 0;
       const int end = shared_density ? adjoint_order[lane + 1] : v.term_count;
-      constexpr int term_unroll = Quadratic && !std::is_base_of<View, Layout>::value ? 512 : 1;
+      constexpr int term_unroll =
+        Quadratic && !spin_traits::is_base_of<View, Layout>::value ? 512 : 1;
 #pragma unroll term_unroll
       for (int t = first; t < end; ++t) {
         const int index = shared_density ? adjoint_order[t] : t;
-        const Term term = force_term(v, index, std::integral_constant<bool, Quadratic>{});
+        const Term term = force_term(v, index, spin_traits::integral_constant<bool, Quadratic>{});
         const Real adjoint =
           pull[term.output] * weights[term.path * v.channels + c] * term.coefficient;
         if (term.neighbor) {
@@ -884,14 +938,21 @@ static __global__ void forces(
         Real fc, fcp;
         const Real inv = Real(1) / cutoffs[pair];
         find_fc_and_fcp(Real(cutoffs[pair]), inv, distance, fc, fcp);
-        for_each_radial_basis(basis, inv, distance, fc, fcp, [&](int k, Real f, Real df) {
-          for (int c = 0; c < channel_count; ++c) {
-            const Real mix =
-              coefficients[(pair * v.channels + first_channel + c) * (basis + 1) + k];
-            weights[c] += f * mix;
-            derivatives[c] += df * mix;
-          }
-        });
+        for_each_radial_basis(
+          basis,
+          inv,
+          distance,
+          fc,
+          fcp,
+          ChannelSum<Real>{
+            channel_count,
+            coefficients,
+            pair,
+            v.channels,
+            first_channel,
+            basis,
+            weights,
+            derivatives});
       }
       Real beta[Layout::spin_capacity] = {}, alpha[Layout::harmonic_capacity] = {};
       Real values[Layout::harmonic_capacity], radial_gradient = 0;
@@ -1075,3 +1136,5 @@ static __global__ void forces(
       atomicAdd(mforce + d * n + i, -static_cast<double>(center_pull[d]));
 }
 } // namespace nep_spin
+
+#undef NEP_SPIN_KERNEL

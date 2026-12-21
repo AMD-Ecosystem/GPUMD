@@ -13,6 +13,12 @@
     along with GPUMD.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+/*----------------------------------------------------------------------------80
+Major contributors:
+  Wenhao Luo: Initial implementation.
+  Zheyong Fan: Unified the GPU scan interface and added size_t support.
+------------------------------------------------------------------------------*/
+
 #include "gpu_scan.cuh"
 #ifdef USE_HIP
 #include <rocprim/device/device_scan.hpp>
@@ -20,11 +26,12 @@
 #include <cub/device/device_scan.cuh>
 #endif
 
+template <typename T>
 static void exclusive_sum(
   void* storage,
   size_t& storage_bytes,
-  const int* input,
-  int* output,
+  const T* input,
+  T* output,
   const int number_of_items,
   const gpuStream_t stream)
 {
@@ -34,9 +41,9 @@ static void exclusive_sum(
     storage_bytes,
     input,
     output,
-    0,
+    T(0),
     static_cast<size_t>(number_of_items),
-    rocprim::plus<int>(),
+    rocprim::plus<T>(),
     stream));
 #else
   CHECK(
@@ -44,13 +51,14 @@ static void exclusive_sum(
 #endif
 }
 
+template <typename T>
 void GPU_Exclusive_Scan::run(
-  const int* input, int* output, const int number_of_items, const gpuStream_t stream)
+  const T* input, T* output, const int number_of_items, const gpuStream_t stream)
 {
   if (number_of_items <= 0)
     return;
 
-  if (number_of_items > capacity_) {
+  if (number_of_items > capacity_ || width_ != sizeof(T)) {
     size_t required_bytes = 0;
     exclusive_sum(nullptr, required_bytes, input, output, number_of_items, stream);
     if (required_bytes > temporary_storage_.size()) {
@@ -59,8 +67,12 @@ void GPU_Exclusive_Scan::run(
       temporary_storage_.resize(required_bytes);
     }
     capacity_ = number_of_items;
+    width_ = sizeof(T);
   }
 
   size_t storage_bytes = temporary_storage_.size();
   exclusive_sum(temporary_storage_.data(), storage_bytes, input, output, number_of_items, stream);
 }
+
+template void GPU_Exclusive_Scan::run(const int*, int*, int, gpuStream_t);
+template void GPU_Exclusive_Scan::run(const size_t*, size_t*, int, gpuStream_t);

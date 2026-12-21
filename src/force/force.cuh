@@ -40,16 +40,11 @@ public:
   void parse_potential(
     const std::vector<std::string>& tokens, const Box& box, Atom& atom, const RunInput& run_input);
 
-  void compute(
-    Box& box,
-    GPU_Vector<double>& position_per_atom,
-    GPU_Vector<int>& type,
-    const std::vector<Group>& group,
-    GPU_Vector<double>& potential_per_atom,
-    GPU_Vector<double>& force_per_atom,
-    GPU_Vector<double>& virial_per_atom);
+  void parse_potential_mode(const std::vector<std::string>& tokens);
+  void check_potential_mode() const;
 
   void compute(
+    const int number_of_atoms,
     Box& box,
     GPU_Vector<double>& position_per_atom,
     GPU_Vector<int>& type,
@@ -57,63 +52,66 @@ public:
     GPU_Vector<double>& potential_per_atom,
     GPU_Vector<double>& force_per_atom,
     GPU_Vector<double>& virial_per_atom,
-    GPU_Vector<double>& velocity_per_atom,
-    GPU_Vector<double>& mass_per_atom,
     int* position_image = nullptr);
 
   void compute(Box& box, Atom& atom, const std::vector<Group>& group);
 
-  const GPU_Vector<double>& prepare_observer_positions(Box& box, const Atom& atom);
-
-  void compute_observer_potential(
-    const int potential_index,
-    Box& box,
-    const GPU_Vector<double>& position_per_atom,
-    const Atom& atom,
-    const std::vector<Group>& group,
-    GPU_Vector<double>& potential_per_atom,
-    GPU_Vector<double>& force_per_atom,
-    GPU_Vector<double>& virial_per_atom);
+  const GPU_Vector<double>& apply_pbc(
+    const Box& box,
+    const GPU_Vector<double>& position,
+    GPU_Vector<double>& wrapped_position,
+    int* position_image = nullptr) const;
 
 #ifdef GPUMD_WPE_ENABLED
   void wpe_process_command(const std::vector<std::string>& tokens, int current_number_of_atoms);
 #endif
 
-  void finalize();
-
-  void set_multiple_potentials_mode(std::string mode);
+  bool supports_analytic_hessian() const
+  {
+    return potentials_.size() == 1 && single_gpu_nep_ &&
+           !potentials_.front()->is_temperature_dependent();
+  }
   void set_temperature_range(
     const double temperature1, const double temperature2, const int number_of_steps);
   void advance_temperature();
+  double get_temperature() const { return temperature_; }
   int get_number_of_potentials() const;
+#ifndef GPUMD_WPE_ENABLED
+  bool is_short_range_nep() const { return is_short_range_nep_; }
+#endif
   Potential& get_potential(const int index);
 
 private:
+  enum class PotentialMode { Unspecified, Sum, Average };
+  PotentialMode potential_mode_ = PotentialMode::Unspecified;
+
 #ifdef GPUMD_WPE_ENABLED
   WpeGpumdStageState wpe_stage_state_;
 #endif
-  std::unique_ptr<Potential> create_potential(
+  std::unique_ptr<Potential> create_nep_potential(
+    const std::vector<std::string>& tokens,
+    const std::string& model,
+    const int number_of_atoms,
+    const RunInput& run_input);
+  std::unique_ptr<Potential> create_non_nep_potential(
     const std::vector<std::string>& tokens,
     FILE* fid_potential,
     char* potential_name,
     const int num_types,
     const Box& box,
     Atom& atom,
-    const RunInput& run_input,
-    bool& is_nep);
+    const RunInput& run_input);
 
-  double temperature = 0;
-  double delta_T;
-  std::vector<std::unique_ptr<Potential>> potentials;
+  double temperature_ = 0;
+  double delta_T_ = 0;
+  std::vector<std::unique_ptr<Potential>> potentials_;
   std::unique_ptr<Spin_Runtime> spin_runtime_;
-  GPU_Vector<double> observer_positions_;
-  bool is_fcp = false;
-  bool has_non_nep = false;
-  std::string multiple_potentials_mode_ = "observe"; // "observe" or "average"
-  std::string atom_types[NUM_ELEMENTS];
+  bool is_fcp_ = false;
+  bool has_non_nep_ = false;
+  bool single_gpu_nep_ = false;
+  bool is_short_range_nep_ = false;
 
   int get_number_of_types(FILE* fid_potential);
-  void check_types(const std::string& file_potential);
   void prepare_compute(
     const int number_of_atoms,
     Box& box,
@@ -127,15 +125,6 @@ private:
     Box& box,
     GPU_Vector<double>& position_per_atom,
     GPU_Vector<int>& type,
-    const std::vector<Group>& group,
-    GPU_Vector<double>& potential_per_atom,
-    GPU_Vector<double>& force_per_atom,
-    GPU_Vector<double>& virial_per_atom);
-  void compute_single_potential(
-    Potential& potential,
-    Box& box,
-    const GPU_Vector<double>& position_per_atom,
-    const GPU_Vector<int>& type,
     const std::vector<Group>& group,
     GPU_Vector<double>& potential_per_atom,
     GPU_Vector<double>& force_per_atom,

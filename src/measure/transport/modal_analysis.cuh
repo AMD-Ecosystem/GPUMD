@@ -75,45 +75,41 @@ public:
   char eig_file_position[200];
   char output_file_position[200];
 
-  virtual void pre_run(
+  void pre_run(
     const int number_of_steps,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void post_force(
+  void post_force(
     const int step,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void end_of_step(
+  void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
-    Atom& atom,
-    Force& force);
-
-  virtual void post_run(
     Atom& atom,
     Box& box,
-    Integrate& integrate,
+    GPU_Vector<double>& thermo,
+    Force& force) override;
+
+  void post_run(
     const int number_of_steps,
     const double time_step,
-    const double temperature);
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
 
   MODAL_ANALYSIS(
     const std::vector<std::string>& tokens, const int number_of_types, int method_input);
@@ -121,34 +117,35 @@ public:
   void parse_compute_hnema(const std::vector<std::string>& tokens, const int number_of_types);
 
 private:
-  int samples_per_output; // samples to be averaged for output
-  int num_bins;           // number of bins to output
-  int N1;                 // Atom starting index
-  int N2;                 // Atom ending index
-  int num_participating;  // Number of particles participating
-  int num_heat_stored;    // Number of stored heat current elements
+  int samples_per_output_; // samples to be averaged for output
+  int num_bins_;           // number of bins to output
+  int num_participating_;  // Number of particles participating
+  int num_heat_stored_;    // Number of stored heat current elements
 
-  double fe_x = 0.0;
-  double fe_y = 0.0;
-  double fe_z = 0.0;
-  double fe;
+  double fe_x_ = 0.0;
+  double fe_y_ = 0.0;
+  double fe_z_ = 0.0;
+  double fe_;
   GPU_Vector<double> force_sum_;
+  GPU_Vector<int> participating_atoms_;
+  GPU_Vector<int> bin_modes_;
+  std::vector<float> cpu_bin_out_;
 
-  gpublasHandle_t ma_handle;
+  gpublasHandle_t ma_handle_;
 
   // stress by square root mass (intermediate term)
-  GPU_Vector<float> smx;
-  GPU_Vector<float> smy;
-  GPU_Vector<float> smz;
+  GPU_Vector<float> smx_;
+  GPU_Vector<float> smy_;
+  GPU_Vector<float> smz_;
 
   // sqrt(mass)*velocity (intermediate term)
-  GPU_Vector<float> mvx;
-  GPU_Vector<float> mvy;
-  GPU_Vector<float> mvz;
+  GPU_Vector<float> mvx_;
+  GPU_Vector<float> mvy_;
+  GPU_Vector<float> mvz_;
 
   void compute_heat(
     const GPU_Vector<double>& velocity_per_atom, const GPU_Vector<double>& virial_per_atom);
 
-  void setN(const std::vector<int>& cpu_type_size);
-  void set_eigmode(int, std::ifstream&, GPU_Vector<float>&);
+  void set_participating_atoms(const Atom& atom);
+  void read_eigenvectors(std::ifstream& eigfile);
 };

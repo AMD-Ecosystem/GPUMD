@@ -33,48 +33,44 @@ public:
 
   SHC(const std::vector<std::string>& tokens, const std::vector<Group>& group);
 
-  virtual void pre_run(
+  void pre_run(
     const int number_of_steps,
     const double time_step,
     Integrate& integrate,
     std::vector<Group>& group,
     Atom& atom,
     Box& box,
-    Force& force);
+    Force& force) override;
 
-  virtual void end_of_step(
+  void end_of_step(
     const int number_of_steps,
-    int step,
-    const int fixed_group,
-    const int move_group,
+    const int step,
     const double global_time,
-    const double temperature,
     Integrate& integrate,
-    Box& box,
     std::vector<Group>& group,
-    GPU_Vector<double>& thermo,
-    Atom& atom,
-    Force& force);
-
-  virtual void post_run(
     Atom& atom,
     Box& box,
-    Integrate& integrate,
+    GPU_Vector<double>& thermo,
+    Force& force) override;
+
+  void post_run(
     const int number_of_steps,
     const double time_step,
-    const double temperature);
+    Integrate& integrate,
+    Atom& atom,
+    Box& box) override;
 
   void parse(const std::vector<std::string>& tokens, const std::vector<Group>& group);
   void find_shc(const double dt_in_ps, const double d_omega);
   void average_k();
 
 private:
-  int num_time_origins;                        // number of time origins for ensemble average
-  int group_size;                              // number of atoms in group_id
-  GPU_Vector<double> vx, vy, vz;               // Nc frames of velocity data
-  GPU_Vector<double> sx, sy, sz;               // Nc frames of virial data
-  GPU_Vector<double> ki_negative, ko_negative; // The correlation functions K(t) with t < 0
-  GPU_Vector<double> ki_positive, ko_positive; // The correlation functions K(t) with t > 0
-  std::vector<double> ki, ko;                  // The correlation functions K(t) with all t
-  std::vector<double> shc_i, shc_o;            // The SHC(omega)
+  int num_time_origins_;                         // number of time origins for ensemble average
+  int group_size_;                               // number of atoms in group_id
+  GPU_Vector<double> vx_, vy_, vz_;              // Nc frames of velocity data
+  GPU_Vector<double> sx_, sy_, sz_;              // Nc frames of virial data
+  GPU_Vector<double> ki_negative_, ko_negative_; // The correlation functions K(t) with t < 0
+  GPU_Vector<double> ki_positive_, ko_positive_; // The correlation functions K(t) with t > 0
+  std::vector<double> ki_, ko_;                  // The correlation functions K(t) with all t
+  std::vector<double> shc_i_, shc_o_;            // The SHC(omega)
 };

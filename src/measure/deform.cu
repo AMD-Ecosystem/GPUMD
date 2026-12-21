@@ -53,6 +53,26 @@ static __global__ void gpu_deform_atom(
   }
 }
 
+static void deform_atoms(Atom& atom, const double deformation_matrix[3][3])
+{
+  const int number_of_atoms = atom.number_of_atoms;
+  gpu_deform_atom<<<(number_of_atoms - 1) / 128 + 1, 128>>>(
+    number_of_atoms,
+    deformation_matrix[0][0],
+    deformation_matrix[0][1],
+    deformation_matrix[0][2],
+    deformation_matrix[1][0],
+    deformation_matrix[1][1],
+    deformation_matrix[1][2],
+    deformation_matrix[2][0],
+    deformation_matrix[2][1],
+    deformation_matrix[2][2],
+    atom.position_per_atom.data(),
+    atom.position_per_atom.data() + number_of_atoms,
+    atom.position_per_atom.data() + number_of_atoms * 2);
+  GPU_CHECK_KERNEL
+}
+
 Deform::Deform(const std::vector<std::string>& tokens)
 {
   parse(tokens);
@@ -170,16 +190,8 @@ int Deform::get_deform_xz() const { return deform_component_[4]; }
 int Deform::get_deform_yz() const { return deform_component_[5]; }
 
 void Deform::pre_run(
-  const int number_of_steps,
-  const double time_step,
-  Integrate& integrate,
-  std::vector<Group>& group,
-  Atom& atom,
-  Box& box,
-  Force& force)
+  const int, const double, Integrate& integrate, std::vector<Group>&, Atom&, Box& box, Force&)
 {
-  box.set_is_orthogonal();
-
   if (
     integrate.get_type() != EnsembleType::NVE && !is_standard_nvt(integrate.get_type()) &&
     !is_standard_npt(integrate.get_type())) {
@@ -229,15 +241,8 @@ void Deform::pre_run(
 }
 
 void Deform::post_integrate1(
-  const int step,
-  const double time_step,
-  Integrate& integrate,
-  std::vector<Group>& group,
-  Atom& atom,
-  Box& box,
-  Force& force)
+  const int, const double, Integrate&, std::vector<Group>&, Atom& atom, Box& box, Force&)
 {
-  box.set_is_orthogonal();
   const bool has_shear = deform_component_[3] || deform_component_[4] || deform_component_[5];
 
   if (box.is_orthogonal && !has_shear) {
@@ -272,22 +277,7 @@ void Deform::post_integrate1(
     }
     box.get_inverse();
 
-    const int number_of_atoms = atom.number_of_atoms;
-    gpu_deform_atom<<<(number_of_atoms - 1) / 128 + 1, 128>>>(
-      number_of_atoms,
-      deformation_matrix[0][0],
-      deformation_matrix[0][1],
-      deformation_matrix[0][2],
-      deformation_matrix[1][0],
-      deformation_matrix[1][1],
-      deformation_matrix[1][2],
-      deformation_matrix[2][0],
-      deformation_matrix[2][1],
-      deformation_matrix[2][2],
-      atom.position_per_atom.data(),
-      atom.position_per_atom.data() + number_of_atoms,
-      atom.position_per_atom.data() + number_of_atoms * 2);
-    GPU_CHECK_KERNEL
+    deform_atoms(atom, deformation_matrix);
     return;
   }
 
@@ -320,22 +310,6 @@ void Deform::post_integrate1(
     box.cpu_h[i] = h_new[i];
   }
   box.get_inverse();
-  box.set_is_orthogonal();
 
-  const int number_of_atoms = atom.number_of_atoms;
-  gpu_deform_atom<<<(number_of_atoms - 1) / 128 + 1, 128>>>(
-    number_of_atoms,
-    deformation_matrix[0][0],
-    deformation_matrix[0][1],
-    deformation_matrix[0][2],
-    deformation_matrix[1][0],
-    deformation_matrix[1][1],
-    deformation_matrix[1][2],
-    deformation_matrix[2][0],
-    deformation_matrix[2][1],
-    deformation_matrix[2][2],
-    atom.position_per_atom.data(),
-    atom.position_per_atom.data() + number_of_atoms,
-    atom.position_per_atom.data() + number_of_atoms * 2);
-  GPU_CHECK_KERNEL
+  deform_atoms(atom, deformation_matrix);
 }

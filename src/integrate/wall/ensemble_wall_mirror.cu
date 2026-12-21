@@ -92,29 +92,35 @@ static __global__ void gpu_velocity_verlet(
 Ensemble_wall_mirror::Ensemble_wall_mirror(const std::vector<std::string>& tokens)
 {
   const int num_params = tokens.size();
+  bool vp_given = false;
   int i = 2;
   while (i < num_params) {
     if (tokens[i] == "vp") {
       if (i + 1 >= num_params)
         PRINT_INPUT_ERROR("Missing value for vp keyword.");
-      if (!is_valid_real(tokens[i + 1], &vp))
+      if (!is_valid_real(tokens[i + 1], &vp_))
         PRINT_INPUT_ERROR("Wrong inputs for vp keyword.");
+      vp_given = true;
       i += 2;
     } else {
       PRINT_INPUT_ERROR("Unknown keyword.");
     }
   }
-  printf("Piston velocity: %f km/s.\n", vp);
-  vp = vp / 100 * TIME_UNIT_CONVERSION;
+  if (!vp_given) {
+    PRINT_INPUT_ERROR("Missing piston velocity vp.");
+  }
+  printf("Piston velocity: %f km/s.\n", vp_);
+  vp_ = vp_ / 100 * TIME_UNIT_CONVERSION;
 }
 
 void Ensemble_wall_mirror::init(Box& box, Atom& atom)
 {
-  mirror_pos_left = 0;
+  mirror_pos_left_ = 0;
   int N = atom.number_of_atoms;
-  gpu_right_wall_list.resize(N, false);
+  gpu_right_wall_list_.resize(N, false);
   gpu_find_wall<<<(N - 1) / 128 + 1, 128>>>(
-    N, box.cpu_h[0] - thickness, gpu_right_wall_list.data(), atom.position_per_atom.data());
+    N, box.cpu_h[0] - thickness_, gpu_right_wall_list_.data(), atom.position_per_atom.data());
+  GPU_CHECK_KERNEL
 }
 
 void Ensemble_wall_mirror::initialize_before_first_step(
@@ -125,60 +131,39 @@ void Ensemble_wall_mirror::initialize_before_first_step(
 
 void Ensemble_wall_mirror::compute1(
   const double time_step,
-  const int step,
-  const int number_of_steps,
-  const std::vector<Group>& group,
-  Box& box,
+  const int,
+  const int,
+  const std::vector<Group>&,
+  Box&,
   Atom& atoms,
-  GPU_Vector<double>& thermo)
+  GPU_Vector<double>&)
 {
-  find_thermo(
-    box.get_volume(),
-    group,
-    atoms.mass,
-    atoms.potential_per_atom,
-    atoms.velocity_per_atom,
-    atoms.virial_per_atom,
-    thermo);
-  int n = atoms.number_of_atoms;
-  gpu_velocity_verlet<<<(n - 1) / 128 + 1, 128>>>(
-    true,
-    n,
-    vp,
-    mirror_pos_left,
-    gpu_right_wall_list.data(),
-    time_step,
-    atoms.mass.data(),
-    atoms.position_per_atom.data(),
-    atoms.position_per_atom.data() + n,
-    atoms.position_per_atom.data() + 2 * n,
-    atoms.velocity_per_atom.data(),
-    atoms.velocity_per_atom.data() + n,
-    atoms.velocity_per_atom.data() + 2 * n,
-    atoms.force_per_atom.data(),
-    atoms.force_per_atom.data() + n,
-    atoms.force_per_atom.data() + 2 * n);
+  propagate(true, time_step, atoms);
 }
 
 void Ensemble_wall_mirror::compute2(
   const double time_step,
-  const int step,
-  const int number_of_steps,
-  const std::vector<Group>& group,
-  Box& box,
+  const int,
+  const int,
+  const std::vector<Group>&,
+  Box&,
   Atom& atoms,
-  GPU_Vector<double>& thermo,
-  Force& force)
+  GPU_Vector<double>&,
+  Force&)
 {
-  int n = atoms.number_of_atoms;
+  mirror_pos_left_ += time_step * vp_;
+  propagate(false, time_step, atoms);
+}
 
-  mirror_pos_left += time_step * vp;
+void Ensemble_wall_mirror::propagate(bool first_step, double time_step, Atom& atoms)
+{
+  const int n = atoms.number_of_atoms;
   gpu_velocity_verlet<<<(n - 1) / 128 + 1, 128>>>(
-    false,
+    first_step,
     n,
-    vp,
-    mirror_pos_left,
-    gpu_right_wall_list.data(),
+    vp_,
+    mirror_pos_left_,
+    gpu_right_wall_list_.data(),
     time_step,
     atoms.mass.data(),
     atoms.position_per_atom.data(),
@@ -190,4 +175,5 @@ void Ensemble_wall_mirror::compute2(
     atoms.force_per_atom.data(),
     atoms.force_per_atom.data() + n,
     atoms.force_per_atom.data() + 2 * n);
+  GPU_CHECK_KERNEL
 }

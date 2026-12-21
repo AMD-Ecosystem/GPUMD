@@ -26,7 +26,6 @@ Major contributors:
 #include "utilities/gpu_macro.cuh"
 #include "utilities/read_file.cuh"
 #include <cmath>
-#include <iostream>
 #include <vector>
 
 namespace
@@ -48,8 +47,7 @@ float get_area(const float* a, const float* b)
 
 __global__ void find_structure_factor(
   const int num_kpoints,
-  const int N1,
-  const int N2,
+  const int N,
   const float* g_charge,
   const double* g_x,
   const double* g_y,
@@ -64,7 +62,7 @@ __global__ void find_structure_factor(
   if (nk < num_kpoints) {
     float S_real = 0.0f;
     float S_imag = 0.0f;
-    for (int n = N1; n < N2; ++n) {
+    for (int n = 0; n < N; ++n) {
       float kr = g_kx[nk] * float(g_x[n]) + g_ky[nk] * float(g_y[n]) + g_kz[nk] * float(g_z[n]);
       const float charge = g_charge[n];
       float sin_kr = sin(kr);
@@ -79,8 +77,6 @@ __global__ void find_structure_factor(
 
 __global__ void find_force_charge_reciprocal_space(
   const int N,
-  const int N1,
-  const int N2,
   const int num_kpoints,
   const float alpha_factor,
   const float* g_charge,
@@ -99,8 +95,8 @@ __global__ void find_force_charge_reciprocal_space(
   double* g_virial,
   double* g_pe)
 {
-  int n = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n < N2) {
+  int n = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n < N) {
     const float q = g_charge[n];
     float temp_energy_sum = 0.0f;
     float temp_virial_sum[6] = {0.0f};
@@ -153,8 +149,6 @@ __global__ void find_force_charge_real_space(
   const float alpha,
   const float alpha_factor,
   const float two_alpha_over_sqrt_pi,
-  const int N1,
-  const int N2,
   const Box box,
   const float* g_charge,
   const double* __restrict__ g_x,
@@ -166,8 +160,8 @@ __global__ void find_force_charge_real_space(
   double* g_virial,
   double* g_pe)
 {
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x + N1;
-  if (n1 < N2) {
+  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n1 < N) {
     float s_fx = 0.0f;
     float s_fy = 0.0f;
     float s_fz = 0.0f;
@@ -186,7 +180,7 @@ __global__ void find_force_charge_real_space(
     float q1 = g_charge[n1];
     float s_pe = -two_alpha_over_sqrt_pi * 0.5f * q1 * q1; // self energy part
 
-    for (int n2 = 0; n2 < N2; ++n2) {
+    for (int n2 = 0; n2 < N; ++n2) {
       if (n2 == n1) {
         continue;
       }
@@ -243,15 +237,15 @@ __global__ void find_force_charge_real_space(
 
 void Compute_es::initialize()
 {
-  alpha = float(PI) / rc;
-  alpha_factor = 0.25f / (alpha * alpha);
-  two_alpha_over_sqrt_pi = 2.0f * alpha / sqrt(PI);
-  kx.resize(num_kpoints_max);
-  ky.resize(num_kpoints_max);
-  kz.resize(num_kpoints_max);
-  G.resize(num_kpoints_max);
-  S_real.resize(num_kpoints_max);
-  S_imag.resize(num_kpoints_max);
+  alpha_ = float(PI) / rc_;
+  alpha_factor_ = 0.25f / (alpha_ * alpha_);
+  two_alpha_over_sqrt_pi_ = 2.0f * alpha_ / sqrt(PI);
+  kx_.resize(num_kpoints_max_);
+  ky_.resize(num_kpoints_max_);
+  kz_.resize(num_kpoints_max_);
+  G_.resize(num_kpoints_max_);
+  S_real_.resize(num_kpoints_max_);
+  S_imag_.resize(num_kpoints_max_);
 }
 
 void Compute_es::find_k_and_G(const double* box)
@@ -287,10 +281,10 @@ void Compute_es::find_k_and_G(const double* box)
   }
 
   const float volume_k = two_pi * two_pi * two_pi / std::abs(det);
-  int n1_max = alpha * two_pi * get_area(b2, b3) / volume_k;
-  int n2_max = alpha * two_pi * get_area(b3, b1) / volume_k;
-  int n3_max = alpha * two_pi * get_area(b1, b2) / volume_k;
-  float ksq_max = two_pi * two_pi * alpha * alpha;
+  int n1_max = alpha_ * two_pi * get_area(b2, b3) / volume_k;
+  int n2_max = alpha_ * two_pi * get_area(b3, b1) / volume_k;
+  int n3_max = alpha_ * two_pi * get_area(b1, b2) / volume_k;
+  float ksq_max = two_pi * two_pi * alpha_ * alpha_;
 
   std::vector<float> cpu_kx;
   std::vector<float> cpu_ky;
@@ -311,35 +305,33 @@ void Compute_es::find_k_and_G(const double* box)
           cpu_kx.emplace_back(kx);
           cpu_ky.emplace_back(ky);
           cpu_kz.emplace_back(kz);
-          const float G = std::abs(two_pi_over_det) / ksq * exp(-ksq * alpha_factor);
+          const float G = std::abs(two_pi_over_det) / ksq * exp(-ksq * alpha_factor_);
           cpu_G.emplace_back(2.0f * G);
         }
       }
     }
   }
 
-  num_kpoints = int(cpu_kx.size());
+  num_kpoints_ = int(cpu_kx.size());
 
-  if (num_kpoints > num_kpoints_max) {
-    num_kpoints_max = num_kpoints;
-    kx.resize(num_kpoints_max);
-    ky.resize(num_kpoints_max);
-    kz.resize(num_kpoints_max);
-    G.resize(num_kpoints_max);
-    S_real.resize(num_kpoints_max);
-    S_imag.resize(num_kpoints_max);
+  if (num_kpoints_ > num_kpoints_max_) {
+    num_kpoints_max_ = num_kpoints_;
+    kx_.resize(num_kpoints_max_);
+    ky_.resize(num_kpoints_max_);
+    kz_.resize(num_kpoints_max_);
+    G_.resize(num_kpoints_max_);
+    S_real_.resize(num_kpoints_max_);
+    S_imag_.resize(num_kpoints_max_);
   }
 
-  kx.copy_from_host(cpu_kx.data(), num_kpoints);
-  ky.copy_from_host(cpu_ky.data(), num_kpoints);
-  kz.copy_from_host(cpu_kz.data(), num_kpoints);
-  G.copy_from_host(cpu_G.data(), num_kpoints);
+  kx_.copy_from_host(cpu_kx.data(), num_kpoints_);
+  ky_.copy_from_host(cpu_ky.data(), num_kpoints_);
+  kz_.copy_from_host(cpu_kz.data(), num_kpoints_);
+  G_.copy_from_host(cpu_G.data(), num_kpoints_);
 }
 
 void Compute_es::find_force(
   const int N,
-  const int N1,
-  const int N2,
   Box& box,
   const GPU_Vector<float>& charge,
   const GPU_Vector<double>& position_per_atom,
@@ -348,37 +340,34 @@ void Compute_es::find_force(
   GPU_Vector<double>& potential_per_atom)
 {
   find_k_and_G(box.cpu_h);
-  find_structure_factor<<<(num_kpoints - 1) / 64 + 1, 64>>>(
-    num_kpoints,
-    N1,
-    N2,
+  find_structure_factor<<<(num_kpoints_ - 1) / 64 + 1, 64>>>(
+    num_kpoints_,
+    N,
     charge.data(),
     position_per_atom.data(),
     position_per_atom.data() + N,
     position_per_atom.data() + N * 2,
-    kx.data(),
-    ky.data(),
-    kz.data(),
-    S_real.data(),
-    S_imag.data());
+    kx_.data(),
+    ky_.data(),
+    kz_.data(),
+    S_real_.data(),
+    S_imag_.data());
   GPU_CHECK_KERNEL
 
   find_force_charge_reciprocal_space<<<(N - 1) / 64 + 1, 64>>>(
     N,
-    N1,
-    N2,
-    num_kpoints,
-    alpha_factor,
+    num_kpoints_,
+    alpha_factor_,
     charge.data(),
     position_per_atom.data(),
     position_per_atom.data() + N,
     position_per_atom.data() + N * 2,
-    kx.data(),
-    ky.data(),
-    kz.data(),
-    G.data(),
-    S_real.data(),
-    S_imag.data(),
+    kx_.data(),
+    ky_.data(),
+    kz_.data(),
+    G_.data(),
+    S_real_.data(),
+    S_imag_.data(),
     force_per_atom.data(),
     force_per_atom.data() + N,
     force_per_atom.data() + N * 2,
@@ -388,12 +377,10 @@ void Compute_es::find_force(
 
   find_force_charge_real_space<<<(N - 1) / 64 + 1, 64>>>(
     N,
-    rc,
-    alpha,
-    alpha_factor,
-    two_alpha_over_sqrt_pi,
-    N1,
-    N2,
+    rc_,
+    alpha_,
+    alpha_factor_,
+    two_alpha_over_sqrt_pi_,
     box,
     charge.data(),
     position_per_atom.data(),
@@ -407,39 +394,22 @@ void Compute_es::find_force(
   GPU_CHECK_KERNEL
 }
 
-void Compute_es::pre_run(
-  const int number_of_steps,
-  const double time_step,
-  Integrate& integrate,
-  std::vector<Group>& group,
-  Atom& atom,
-  Box& box,
-  Force& force)
-{
-  // nothing
-}
-
 void Compute_es::end_of_step(
-  const int number_of_steps,
-  int step,
-  const int fixed_group,
-  const int move_group,
-  const double global_time,
-  const double temperature,
-  Integrate& integrate,
-  Box& box,
-  std::vector<Group>& group,
-  GPU_Vector<double>& thermo,
+  const int,
+  const int,
+  const double,
+  Integrate&,
+  std::vector<Group>&,
   Atom& atom,
-  Force& force)
+  Box& box,
+  GPU_Vector<double>&,
+  Force&)
 {
   const int N = atom.number_of_atoms;
 
   initialize();
 
   find_force(
-    N,
-    0,
     N,
     box,
     atom.charge,
@@ -468,17 +438,6 @@ void Compute_es::end_of_step(
   fprintf(fid_energy, "%16.8e\n", potential_total);
   fclose(fid_force);
   fclose(fid_energy);
-}
-
-void Compute_es::post_run(
-  Atom& atom,
-  Box& box,
-  Integrate& integrate,
-  const int number_of_steps,
-  const double time_step,
-  const double temperature)
-{
-  // nothing
 }
 
 void Compute_es::parse(const std::vector<std::string>& tokens)

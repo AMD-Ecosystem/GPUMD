@@ -50,10 +50,9 @@ struct NEP_Charge_Replica_Data {
 class NEP_Charge_Replica_Model : public Potential
 {
 public:
-  using Potential::compute;
-
   struct ParaMB {
     int charge_mode = 0;
+    int smooth_cutoff = 1;
     bool use_typewise_cutoff_zbl = false;
     float typewise_cutoff_zbl_factor = 0.0f;
     float rc_radial = 0.0f;  // radial cutoff
@@ -110,13 +109,16 @@ public:
   };
 
   virtual ~NEP_Charge_Replica_Model(void);
-  virtual void compute(
+  void compute(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
     GPU_Vector<double>& potential,
     GPU_Vector<double>& force,
-    GPU_Vector<double>& virial);
+    GPU_Vector<double>& virial,
+    const std::vector<Group>&,
+    const float) override;
 
 protected:
   // verbose = false skips the model and PPPM mesh information, e.g. for all but one of
@@ -133,23 +135,24 @@ protected:
   // Global (candidate) neighbor list for the large-box path, provided by the derived class
   // on its stream.
   virtual void update_candidate_neighbors(
+    const int N,
     Box& box,
-    const GPU_Vector<int>& type,
     const GPU_Vector<double>& position_per_atom,
     const int*& NN,
     const int*& NL) = 0;
 
-  ParaMB paramb;
-  ANN annmb;
-  ZBL zbl;
-  ExpandedBox ebox;
-  Charge_Para charge_para;
-  Replica_Ewald ewald;
-  Replica_PPPM pppm;
+  ParaMB paramb_;
+  ANN annmb_;
+  ZBL zbl_;
+  ExpandedBox ebox_;
+  Charge_Para charge_para_;
+  Replica_Ewald ewald_;
+  Replica_PPPM pppm_;
 
   void update_potential(float* parameters, ANN& ann);
 
   void compute_small_box(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
@@ -158,6 +161,7 @@ protected:
     GPU_Vector<double>& virial);
 
   void compute_large_box(
+    const int N,
     Box& box,
     const GPU_Vector<int>& type,
     const GPU_Vector<double>& position,
@@ -165,11 +169,11 @@ protected:
     GPU_Vector<double>& force,
     GPU_Vector<double>& virial);
 
-  bool use_pppm = true; // use PPPM by default
-  double pppm_spacing;
+  bool use_pppm_ = true; // use PPPM by default
+  double pppm_spacing_;
   void check_ewald_pppm(const RunInput& run_input);
 
 private:
-  NEP_Charge_Replica_Data nep_data;
-  Small_Box_Data small_box_data;
+  NEP_Charge_Replica_Data nep_data_;
+  Small_Box_Data small_box_data_;
 };

@@ -434,6 +434,65 @@ static __global__ void apply_velocity_correction(
   }
 }
 
+static __global__ void apply_velocity_ramp(
+  const int count,
+  const int* contents,
+  const double vlo,
+  const double vhi,
+  const double clo,
+  const double chi,
+  const double* position,
+  double* velocity)
+{
+  const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k < count) {
+    const int n = contents == nullptr ? k : contents[k];
+    const double r = position[n];
+    double dv;
+    if (r <= clo) {
+      dv = vlo;
+    } else if (r >= chi) {
+      dv = vhi;
+    } else {
+      const double s = (r - clo) / (chi - clo);
+      dv = (1.0 - s) * vlo + s * vhi;
+    }
+    velocity[n] += dv;
+  }
+}
+
+void Velocity::apply_ramp(
+  const int vdim,
+  const double vlo,
+  const double vhi,
+  const int dim,
+  const double clo,
+  const double chi,
+  const Group* selected_group,
+  const int group_label,
+  Atom& atom)
+{
+  const int N = atom.number_of_atoms;
+  const int count = selected_group == nullptr ? N : selected_group->cpu_size[group_label];
+  if (count == 0) {
+    return;
+  }
+  const int* contents = selected_group == nullptr ? nullptr
+                                                  : selected_group->contents.data() +
+                                                      selected_group->cpu_size_sum[group_label];
+  const int block_size = 128;
+  apply_velocity_ramp<<<(count - 1) / block_size + 1, block_size>>>(
+    count,
+    contents,
+    vlo,
+    vhi,
+    clo,
+    chi,
+    atom.position_per_atom.data() + dim * N,
+    atom.velocity_per_atom.data() + vdim * N);
+  GPU_CHECK_KERNEL
+}
+
 void Velocity::correct_velocity(const int step, const std::vector<Group>& group, Atom& atom)
 {
   const int N = atom.number_of_atoms;
@@ -446,11 +505,12 @@ void Velocity::correct_velocity(const int step, const std::vector<Group>& group,
   const int num_groups = selected_group == nullptr ? 1 : selected_group->number;
   const int* contents = selected_group == nullptr ? nullptr : selected_group->contents.data();
   const int max_blocks = std::min((N - 1) / CORRECTION_BLOCK_SIZE + 1, 1024);
-  if (correction_sums.size() < 9 * max_blocks) {
-    correction_sums.resize(9 * max_blocks);
+  const size_t required_size = 9 * static_cast<size_t>(max_blocks);
+  if (correction_sums_.size() < required_size) {
+    correction_sums_.resize(required_size);
   }
-  if (correction_parameters.size() == 0) {
-    correction_parameters.resize(9);
+  if (correction_parameters_.size() == 0) {
+    correction_parameters_.resize(9);
   }
 
   for (int g = 0; g < num_groups; ++g) {
@@ -468,10 +528,10 @@ void Velocity::correct_velocity(const int step, const std::vector<Group>& group,
       atom.mass.data(),
       atom.position_per_atom.data(),
       atom.velocity_per_atom.data(),
-      correction_sums.data());
+      correction_sums_.data());
     GPU_CHECK_KERNEL
     find_correction_center<<<1, CORRECTION_BLOCK_SIZE>>>(
-      num_blocks, correction_sums.data(), correction_parameters.data());
+      num_blocks, correction_sums_.data(), correction_parameters_.data());
     GPU_CHECK_KERNEL
     find_rotation_sums<<<num_blocks, CORRECTION_BLOCK_SIZE>>>(
       N,
@@ -481,11 +541,11 @@ void Velocity::correct_velocity(const int step, const std::vector<Group>& group,
       atom.mass.data(),
       atom.position_per_atom.data(),
       atom.velocity_per_atom.data(),
-      correction_parameters.data(),
-      correction_sums.data());
+      correction_parameters_.data(),
+      correction_sums_.data());
     GPU_CHECK_KERNEL
     find_correction_rotation<<<1, CORRECTION_BLOCK_SIZE>>>(
-      num_blocks, correction_sums.data(), correction_parameters.data());
+      num_blocks, correction_sums_.data(), correction_parameters_.data());
     GPU_CHECK_KERNEL
     apply_velocity_correction<<<num_blocks, CORRECTION_BLOCK_SIZE>>>(
       N,
@@ -493,7 +553,7 @@ void Velocity::correct_velocity(const int step, const std::vector<Group>& group,
       group_offset,
       contents,
       atom.position_per_atom.data(),
-      correction_parameters.data(),
+      correction_parameters_.data(),
       atom.velocity_per_atom.data());
     GPU_CHECK_KERNEL
   }

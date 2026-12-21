@@ -28,6 +28,11 @@ Major contributors:
 
 namespace
 {
+bool same_cutoff(float a, float b)
+{
+  return std::abs(a - b) <= 1.0e-5f * (std::abs(a) + std::abs(b) + 1.0e-10f);
+}
+
 void validate_model(Spin_Parameters& para, const NEP_Spin_Model_File& model)
 {
   const int l_max[] = {
@@ -44,15 +49,14 @@ void validate_model(Spin_Parameters& para, const NEP_Spin_Model_File& model)
     model.basis_size[1] != para.basis_size_angular ||
     !std::equal(model.l_max, model.l_max + 7, l_max) || model.num_neurons != para.num_neurons1 ||
     model.spin_basis_size != para.spin_basis_size || model.spin_l_max != para.spin_l_max ||
-    model.spin_compress != para.spin_compress || model.spin_order != para.spin_order ||
+    model.spin_n_max != para.spin_n_max || model.spin_order != para.spin_order ||
     model.spin_soc != para.spin_soc || model.dim != para.dim ||
     model.parameters.size() != size_t(para.number_of_variables)) {
     PRINT_INPUT_ERROR("nep.in is inconsistent with the Spin model in nep.txt.");
   }
-  const auto same = [](float a, float b) {
-    return std::abs(a - b) <= 1.0e-5f * (std::abs(a) + std::abs(b) + 1.0e-10f);
-  };
-  if (!same(model.rc_radial, para.rc_radial[0]) || !same(model.rc_angular, para.rc_angular[0])) {
+  if (
+    !same_cutoff(model.rc_radial, para.rc_radial[0]) ||
+    !same_cutoff(model.rc_angular, para.rc_angular[0])) {
     PRINT_INPUT_ERROR("Structural cutoffs in nep.txt do not match nep.in.");
   }
   for (int t = 0; t < para.num_types; ++t) {
@@ -80,20 +84,25 @@ void validate_model(Spin_Parameters& para, const NEP_Spin_Model_File& model)
 void write_checkpoint_metadata(FILE* fid_nep, const Spin_Parameters& para)
 {
   // Serialize effective model state, including masks inherited from a checkpoint.
-  const bool write_dof =
-    std::any_of(para.spin_type_active.begin(), para.spin_type_active.end(), [](int active) {
-      return active != 1;
-    });
+  bool write_dof = false;
+  for (int active : para.spin_type_active) {
+    if (active != 1) {
+      write_dof = true;
+      break;
+    }
+  }
   fprintf(fid_nep, "spin_version 1\n");
   fprintf(fid_nep, "spin_basis_size %d\n", para.spin_basis_size);
   fprintf(fid_nep, "spin_l_max %d\n", para.spin_l_max);
-  fprintf(fid_nep, "spin_compress %d\n", para.spin_compress);
+  fprintf(fid_nep, "spin_n_max %d\n", para.spin_n_max);
   fprintf(fid_nep, "spin_cutoff");
-  const bool uniform_spin_cutoff = std::all_of(
-    para.spin_cutoff_by_type.begin() + 1, para.spin_cutoff_by_type.end(), [&](float value) {
-      return std::abs(value - para.spin_cutoff_by_type.front()) <= 1.0e-7f;
-    });
-  const int cutoff_count = uniform_spin_cutoff ? 1 : para.num_types;
+  int cutoff_count = 1;
+  for (size_t type = 1; type < para.spin_cutoff_by_type.size(); ++type) {
+    if (!(std::abs(para.spin_cutoff_by_type[type] - para.spin_cutoff_by_type.front()) <= 1.0e-7f)) {
+      cutoff_count = para.num_types;
+      break;
+    }
+  }
   for (int type = 0; type < cutoff_count; ++type) {
     fprintf(fid_nep, " %.9g", para.spin_cutoff_by_type[type]);
   }
@@ -111,8 +120,7 @@ void write_checkpoint_metadata(FILE* fid_nep, const Spin_Parameters& para)
     fprintf(fid_nep, "\n");
   }
   const auto& walls = para.spin_walls();
-  if (std::any_of(
-        walls.begin(), walls.end(), [](const Spin_Walls& wall) { return wall.enabled(); })) {
+  if (has_spin_wall(walls)) {
     fprintf(fid_nep, "spin_wall");
     for (const auto& wall : walls)
       for (const auto& side : wall.side)
@@ -190,7 +198,7 @@ void Spin_Parameters::initialize_spin_checkpoint()
 void NEP_Spin_Model::write_spin_model(
   FILE* fid_nep, const float* elite, int max_NN_radial, int max_NN_angular)
 {
-  auto& para = *model_parameters;
+  auto& para = *model_parameters_;
   CHECK(gpuSetDevice(0));
   para.q_scaler_gpu[0].copy_to_host(para.q_scaler_cpu.data());
   write_nep_header(fid_nep, para, max_NN_radial, max_NN_angular);

@@ -38,8 +38,6 @@ Major contributors:
 #include "utilities/gpu_macro.cuh"
 #include "utilities/read_file.cuh"
 #include <algorithm>
-#include <cstring>
-#include <numeric>
 
 namespace
 {
@@ -227,8 +225,7 @@ double _factorial(int n)
 void _init_clebsch_gordan(std::vector<double>& cglist, const std::vector<int>& llist)
 {
   int idxcg_count{0};
-  for (int il = 0; il < llist.size(); il++) {
-    const int l = llist[il];
+  for (const int l : llist) {
     for (int m1 = 0; m1 < 2 * l + 1; m1++) {
       int aa2 = m1 - l;
       for (int m2 = std::max(0, l - m1); m2 < std::min(2 * l + 1, 3 * l - m1 + 1); m2++) {
@@ -262,8 +259,7 @@ void _init_clebsch_gordan(std::vector<double>& cglist, const std::vector<int>& l
 int _get_idx(const std::vector<int>& llist)
 {
   int idxcg_count{0};
-  for (int il = 0; il < llist.size(); il++) {
-    const int l = llist[il];
+  for (const int l : llist) {
     for (int m1 = 0; m1 < 2 * l + 1; m1++) {
       for (int m2 = std::max(0, l - m1); m2 < std::min(2 * l + 1, 3 * l - m1 + 1); m2++) {
         idxcg_count++;
@@ -336,6 +332,8 @@ static __global__ void compute_ql_step1(
     const double y1 = y[i];
     const double z1 = z[i];
 
+    if (NN[i] < nnn)
+      return;
     const int i_neigh = nnn > 0 ? nnn : NN[i];
 
     for (int jj = 0; jj < i_neigh; jj++) {
@@ -487,6 +485,8 @@ static __global__ void compute_ql_average(
 
   if (i < N) {
 
+    if (NN[i] < nnn)
+      return;
     const int i_neigh = nnn > 0 ? nnn : NN[i];
     const double i_neigh_inv = 1.0 / (i_neigh + 1);
 
@@ -574,32 +574,26 @@ OrientOrder::OrientOrder(const std::vector<std::string>& tokens)
 }
 
 void OrientOrder::pre_run(
-  const int number_of_steps,
-  const double time_step,
-  Integrate& integrate,
-  std::vector<Group>& group,
-  Atom& atom,
-  Box& box,
-  Force& force)
+  const int, const double, Integrate&, std::vector<Group>&, Atom& atom, Box&, Force&)
 {
   if (!compute_) {
     return;
   }
 
   num_atoms_ = atom.number_of_atoms;
-  lmax_ = *std::max_element(llist.begin(), llist.end());
-  llist_gpu.resize(ndegrees_, 0);
+  lmax_ = *std::max_element(llist_.begin(), llist_.end());
+  llist_gpu_.resize(ndegrees_, 0);
 
-  CHECK(
-    gpuMemcpy(llist_gpu.data(), llist.data(), sizeof(int) * llist.size(), gpuMemcpyHostToDevice));
+  CHECK(gpuMemcpy(
+    llist_gpu_.data(), llist_.data(), sizeof(int) * llist_.size(), gpuMemcpyHostToDevice));
   CHECK(gpuDeviceSynchronize()); // needed for pre-Pascal GPU
 
-  qlm_r_gpu.resize(num_atoms_ * ndegrees_ * (2 * lmax_ + 1), 0.0);
-  qlm_i_gpu.resize(num_atoms_ * ndegrees_ * (2 * lmax_ + 1), 0.0);
+  qlm_r_gpu_.resize(num_atoms_ * ndegrees_ * (2 * lmax_ + 1), 0.0);
+  qlm_i_gpu_.resize(num_atoms_ * ndegrees_ * (2 * lmax_ + 1), 0.0);
 
   if (average_) {
-    aqlm_r_gpu.resize(num_atoms_ * ndegrees_ * (2 * lmax_ + 1));
-    aqlm_i_gpu.resize(num_atoms_ * ndegrees_ * (2 * lmax_ + 1));
+    aqlm_r_gpu_.resize(num_atoms_ * ndegrees_ * (2 * lmax_ + 1));
+    aqlm_i_gpu_.resize(num_atoms_ * ndegrees_ * (2 * lmax_ + 1));
   }
 
   ncol_ = ndegrees_;
@@ -611,43 +605,40 @@ void OrientOrder::pre_run(
   }
 
   if (wl_ | wlhat_) {
-    int idxcg_count = _get_idx(llist);
-    cglist.resize(idxcg_count, 0.0);
-    cglist_gpu.resize(idxcg_count, 0.0);
-    _init_clebsch_gordan(cglist, llist);
+    int idxcg_count = _get_idx(llist_);
+    cglist_.resize(idxcg_count, 0.0);
+    cglist_gpu_.resize(idxcg_count, 0.0);
+    _init_clebsch_gordan(cglist_, llist_);
     CHECK(gpuMemcpy(
-      cglist_gpu.data(), cglist.data(), sizeof(double) * cglist.size(), gpuMemcpyHostToDevice));
+      cglist_gpu_.data(), cglist_.data(), sizeof(double) * cglist_.size(), gpuMemcpyHostToDevice));
     CHECK(gpuDeviceSynchronize()); // needed for pre-Pascal GPU
   }
 
-  qnarray_gpu.resize(num_atoms_ * ncol_, 0.0);
-  qnarray.resize(num_atoms_ * ncol_, 0.0);
+  qnarray_gpu_.resize(num_atoms_ * ncol_, 0.0);
+  qnarray_.resize(num_atoms_ * ncol_, 0.0);
 
-  cell_count.resize(num_atoms_);
-  cell_count_sum.resize(num_atoms_);
-  cell_contents.resize(num_atoms_);
-  NN.resize(num_atoms_);
-  NL.resize(num_atoms_ * 200); // 200 is the maximum number of neighbors
+  cell_count_.resize(num_atoms_);
+  cell_count_sum_.resize(num_atoms_);
+  cell_contents_.resize(num_atoms_);
+  NN_.resize(num_atoms_);
+  NL_.resize(num_atoms_ * 200); // 200 is the maximum number of neighbors
   if (mode_ == "nnn") {
-    NLD.resize(num_atoms_ * 200);
+    NLD_.resize(num_atoms_ * 200);
   }
 
-  fid = fopen("orientorder.out", "a");
+  fid_ = fopen("orientorder.out", "a");
 };
 
 void OrientOrder::end_of_step(
-  const int number_of_steps,
-  int step,
-  const int fixed_group,
-  const int move_group,
-  const double global_time,
-  const double temperature,
-  Integrate& integrate,
-  Box& box,
-  std::vector<Group>& group,
-  GPU_Vector<double>& thermo,
+  const int,
+  const int step,
+  const double,
+  Integrate&,
+  std::vector<Group>&,
   Atom& atom,
-  Force& force)
+  Box& box,
+  GPU_Vector<double>&,
+  Force&)
 {
 
   if (!compute_) {
@@ -665,29 +656,27 @@ void OrientOrder::end_of_step(
   const int BLOCK_SIZE = 64;
   int grid_size = (num_atoms_ - 1) / BLOCK_SIZE + 1;
   find_neighbor(
-    0,
     num_atoms_,
     rc_,
     box,
-    atom.type,
     atom.position_per_atom,
     cell_scan_,
-    cell_count,
-    cell_count_sum,
-    cell_contents,
-    NN,
-    NL);
+    cell_count_,
+    cell_count_sum_,
+    cell_contents_,
+    NN_,
+    NL_);
 
   if (mode_ == "nnn") {
     sort_neighbors<<<grid_size, BLOCK_SIZE>>>(
       num_atoms_,
       box,
-      NN.data(),
-      NL.data(),
+      NN_.data(),
+      NL_.data(),
       atom.position_per_atom.data(),
       atom.position_per_atom.data() + num_atoms_,
       atom.position_per_atom.data() + 2 * num_atoms_,
-      NLD.data(),
+      NLD_.data(),
       nnn_);
     GPU_CHECK_KERNEL
   }
@@ -696,105 +685,99 @@ void OrientOrder::end_of_step(
     num_atoms_,
     box,
     nnn_,
-    NN.data(),
-    NL.data(),
+    NN_.data(),
+    NL_.data(),
     atom.position_per_atom.data(),
     atom.position_per_atom.data() + num_atoms_,
     atom.position_per_atom.data() + 2 * num_atoms_,
-    llist_gpu.data(),
+    llist_gpu_.data(),
     ndegrees_,
     lmax_,
-    qlm_r_gpu.data(),
-    qlm_i_gpu.data());
+    qlm_r_gpu_.data(),
+    qlm_i_gpu_.data());
   GPU_CHECK_KERNEL
 
   if (average_) {
-    aqlm_r_gpu.copy_from_device(qlm_r_gpu.data());
+    aqlm_r_gpu_.copy_from_device(qlm_r_gpu_.data());
     CHECK(gpuDeviceSynchronize());
-    aqlm_i_gpu.copy_from_device(qlm_i_gpu.data());
+    aqlm_i_gpu_.copy_from_device(qlm_i_gpu_.data());
     CHECK(gpuDeviceSynchronize());
     compute_ql_average<<<grid_size, BLOCK_SIZE>>>(
       num_atoms_,
-      NN.data(),
-      NL.data(),
-      llist_gpu.data(),
+      NN_.data(),
+      NL_.data(),
+      llist_gpu_.data(),
       ndegrees_,
       lmax_,
-      qlm_r_gpu.data(),
-      qlm_i_gpu.data(),
-      aqlm_r_gpu.data(),
-      aqlm_i_gpu.data(),
+      qlm_r_gpu_.data(),
+      qlm_i_gpu_.data(),
+      aqlm_r_gpu_.data(),
+      aqlm_i_gpu_.data(),
       nnn_);
     GPU_CHECK_KERNEL
   }
 
   compute_ql_step2<<<grid_size, BLOCK_SIZE>>>(
     num_atoms_,
-    NN.data(),
-    llist_gpu.data(),
+    NN_.data(),
+    llist_gpu_.data(),
     ndegrees_,
     lmax_,
     ncol_,
-    qnarray_gpu.data(),
-    qlm_r_gpu.data(),
-    qlm_i_gpu.data(),
-    cglist_gpu.data(),
+    qnarray_gpu_.data(),
+    qlm_r_gpu_.data(),
+    qlm_i_gpu_.data(),
+    cglist_gpu_.data(),
     wl_,
     wlhat_,
     nnn_);
   GPU_CHECK_KERNEL
 
   CHECK(gpuMemcpy(
-    qnarray.data(), qnarray_gpu.data(), sizeof(double) * qnarray.size(), gpuMemcpyDeviceToHost));
+    qnarray_.data(), qnarray_gpu_.data(), sizeof(double) * qnarray_.size(), gpuMemcpyDeviceToHost));
   CHECK(gpuDeviceSynchronize()); // needed for pre-Pascal GPU
 
-  qlm_r_gpu.fill(0.0);
-  qlm_i_gpu.fill(0.0);
-  qnarray_gpu.fill(0.0);
+  qlm_r_gpu_.fill(0.0);
+  qlm_i_gpu_.fill(0.0);
+  qnarray_gpu_.fill(0.0);
   if (mode_ == "nnn") {
-    NLD.fill(0.0);
+    NLD_.fill(0.0);
   }
 
-  fprintf(fid, "step = %d\n", step + 1);
-  fprintf(fid, "ql%d", llist[0]);
+  fprintf(fid_, "step = %d\n", step + 1);
+  fprintf(fid_, "ql%d", llist_[0]);
   for (int il = 1; il < ndegrees_; il++) {
-    fprintf(fid, " ql%d", llist[il]);
+    fprintf(fid_, " ql%d", llist_[il]);
   }
   if (wl_) {
     for (int il = 0; il < ndegrees_; il++) {
-      fprintf(fid, " wl%d", llist[il]);
+      fprintf(fid_, " wl%d", llist_[il]);
     }
   }
   if (wlhat_) {
     for (int il = 0; il < ndegrees_; il++) {
-      fprintf(fid, " wlhat%d", llist[il]);
+      fprintf(fid_, " wlhat%d", llist_[il]);
     }
   }
-  fprintf(fid, "\n");
+  fprintf(fid_, "\n");
 
   for (int i = 0; i < num_atoms_; i++) {
     for (int j = 0; j < ncol_ - 1; j++) {
-      fprintf(fid, "%f ", qnarray[i * ncol_ + j]);
+      fprintf(fid_, "%f ", qnarray_[i * ncol_ + j]);
     }
-    fprintf(fid, "%f", qnarray[i * ncol_ + ncol_ - 1]);
-    fprintf(fid, "\n");
+    fprintf(fid_, "%f", qnarray_[i * ncol_ + ncol_ - 1]);
+    fprintf(fid_, "\n");
   }
 
-  fflush(fid);
+  fflush(fid_);
 };
 
-void OrientOrder::post_run(
-  Atom& atom,
-  Box& box,
-  Integrate& integrate,
-  const int number_of_steps,
-  const double time_step,
-  const double temperature)
+void OrientOrder::post_run(const int, const double, Integrate&, Atom&, Box&)
 {
   if (!compute_)
     return;
 
-  fclose(fid);
+  fclose(fid_);
   compute_ = false;
 };
 
@@ -852,7 +835,7 @@ void OrientOrder::parse(const std::vector<std::string>& tokens)
     PRINT_INPUT_ERROR(message.c_str());
   }
 
-  llist.resize(ndegrees_);
+  llist_.resize(ndegrees_);
 
   for (int i = 1; i < ndegrees_ + 1; ++i) {
     int degree = 0;
@@ -864,7 +847,7 @@ void OrientOrder::parse(const std::vector<std::string>& tokens)
       std::string message = "Degree " + std::to_string(i) + " should be an positive integer.\n";
       PRINT_INPUT_ERROR(message.c_str());
     }
-    llist[i - 1] = degree;
+    llist_[i - 1] = degree;
   }
 
   if (num_param > num_required_params + 3) {
@@ -914,7 +897,7 @@ void OrientOrder::parse(const std::vector<std::string>& tokens)
   }
 
   for (int i = 0; i < ndegrees_; ++i) {
-    printf(" %d", llist[i]);
+    printf(" %d", llist_[i]);
   }
   printf(",\n");
   printf(

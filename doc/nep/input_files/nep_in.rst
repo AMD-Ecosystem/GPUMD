@@ -17,7 +17,7 @@ Write one keyword per line::
 
 Blank lines are ignored, and ``#`` starts a comment that extends to the end of the line.
 Put the required :ref:`type <kw_type>` keyword first, followed by the settings to change from their defaults.
-In particular, ``type`` must precede :ref:`cutoff <kw_cutoff>`, :ref:`type_weight <kw_type_weight>`, and :ref:`spin_cutoff <kw_spin_cutoff>`.
+In particular, ``type`` must precede :ref:`cutoff <kw_cutoff>` and :ref:`spin_cutoff <kw_spin_cutoff>`.
 All other keywords have defaults for ordinary NEP training.
 
 Use :ref:`model <kw_model>` to select another model family, such as ``model qnep2``.
@@ -61,8 +61,6 @@ Keywords
      - select the NEP version (currently only NEP4)
    * - :ref:`type <kw_type>`
      - number of atom types and list of chemical species
-   * - :ref:`type_weight <kw_type_weight>`
-     - force weights for different atom types
    * - :ref:`model <kw_model>`
      - select the model for training or prediction
    * - :ref:`flip_charge <kw_flip_charge>`
@@ -77,8 +75,10 @@ Keywords
      - one spin cutoff or one cutoff per element, bounded by the NEP radial cutoff
    * - :ref:`spin_l_max <kw_spin_l_max>`
      - maximum spatial tensor rank used by the spin descriptor
-   * - :ref:`spin_compress <kw_spin_compress>`
-     - number of shared compressed radial channels
+   * - :ref:`spin_basis_size <kw_spin_basis_size>`
+     - Chebyshev order for the magnetic radial expansion
+   * - :ref:`spin_n_max <kw_spin_n_max>`
+     - maximum magnetic radial channel index
    * - :ref:`spin_order <kw_spin_order>`
      - maximum polynomial degree of primitive spin inputs
    * - :ref:`spin_soc <kw_spin_soc>`

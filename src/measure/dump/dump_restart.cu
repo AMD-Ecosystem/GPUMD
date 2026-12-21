@@ -29,7 +29,6 @@ Major contributors:
 #include "utilities/gpu_macro.cuh"
 #include "utilities/gpu_vector.cuh"
 #include "utilities/read_file.cuh"
-#include <cstring>
 #include <vector>
 
 Dump_Restart::Dump_Restart(const std::vector<std::string>& tokens)
@@ -55,13 +54,7 @@ void Dump_Restart::parse(const std::vector<std::string>& tokens)
 }
 
 void Dump_Restart::pre_run(
-  const int number_of_steps,
-  const double time_step,
-  Integrate& integrate,
-  std::vector<Group>& group,
-  Atom& atom,
-  Box& box,
-  Force& force)
+  const int, const double, Integrate&, std::vector<Group>&, Atom&, Box&, Force&)
 {
   if (dump_) {
     // nothing
@@ -69,25 +62,20 @@ void Dump_Restart::pre_run(
 }
 
 void Dump_Restart::end_of_step(
-  const int number_of_steps,
-  int step,
-  const int fixed_group,
-  const int move_group,
-  const double global_time,
-  const double temperature,
-  Integrate& integrate,
-  Box& box,
+  const int,
+  const int step,
+  const double,
+  Integrate&,
   std::vector<Group>& group,
-  GPU_Vector<double>& thermo,
   Atom& atom,
-  Force& force)
+  Box& box,
+  GPU_Vector<double>&,
+  Force&)
 {
   if (!dump_)
     return;
   if ((step + 1) % dump_interval_ != 0)
     return;
-
-  FILE* fid = my_fopen("restart.xyz", "w");
 
   const int number_of_atoms = atom.number_of_atoms;
 
@@ -100,6 +88,7 @@ void Dump_Restart::end_of_step(
     }
   }
 
+  FILE* fid = my_fopen("restart.xyz", "w");
   fprintf(fid, "%d\n", number_of_atoms);
 
   fprintf(
@@ -135,7 +124,7 @@ void Dump_Restart::end_of_step(
     fprintf(
       fid,
       "%s %.17g %.17g %.17g %.17g %.17g %.17g %.17g ",
-      atom.cpu_atom_symbol[n].c_str(),
+      atom.get_symbol(n).c_str(),
       atom.cpu_position_per_atom[n],
       atom.cpu_position_per_atom[n + number_of_atoms],
       atom.cpu_position_per_atom[n + 2 * number_of_atoms],
@@ -162,8 +151,8 @@ void Dump_Restart::end_of_step(
       }
     }
 
-    for (int m = 0; m < group.size(); ++m) {
-      fprintf(fid, "%d ", group[m].cpu_label[n]);
+    for (const auto& g : group) {
+      fprintf(fid, "%d ", g.cpu_label[n]);
     }
 
     fprintf(fid, "\n");
@@ -173,13 +162,7 @@ void Dump_Restart::end_of_step(
   fclose(fid);
 }
 
-void Dump_Restart::post_run(
-  Atom& atom,
-  Box& box,
-  Integrate& integrate,
-  const int number_of_steps,
-  const double time_step,
-  const double temperature)
+void Dump_Restart::post_run(const int, const double, Integrate&, Atom&, Box&)
 {
   if (dump_) {
     dump_ = false;

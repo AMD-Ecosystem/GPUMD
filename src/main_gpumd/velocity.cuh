@@ -37,11 +37,22 @@ public:
 
   void correct_velocity(const int step, const std::vector<Group>& group, Atom& atom);
 
+  void apply_ramp(
+    const int vdim,
+    const double vlo,
+    const double vhi,
+    const int dim,
+    const double clo,
+    const double chi,
+    const Group* selected_group,
+    const int group_label,
+    Atom& atom);
+
   void finalize();
 
 private:
-  GPU_Vector<double> correction_sums;
-  GPU_Vector<double> correction_parameters;
+  GPU_Vector<double> correction_sums_;
+  GPU_Vector<double> correction_parameters_;
 
   void correct_velocity(
     const int N,

@@ -34,6 +34,9 @@ GPUMD reads the following fields; other header fields are ignored.
      \boldsymbol{b} = b_x \boldsymbol{e}_x + b_y \boldsymbol{e}_y + b_z \boldsymbol{e}_z\\
      \boldsymbol{c} = c_x \boldsymbol{e}_x + c_y \boldsymbol{e}_y + c_z \boldsymbol{e}_z
 
+  For a diagonal cell matrix, all three diagonal elements must be strictly positive.
+  This restriction does not apply to non-diagonal cell matrices.
+
 * ``properties=property_name:data_type:number_of_columns:...`` (required): the names, types, and column counts of the per-atom data.
   Join successive properties with colons, in the order used on each atom line.
   ``S``, ``R``, and ``I`` denote strings, real numbers, and integers.
@@ -134,8 +137,8 @@ The last three columns define:
 Notes
 -----
 
-For non-NEP potentials, the cell thickness in each periodic direction must exceed twice the potential cutoff.
-NEP potentials include the periodic images needed for smaller cells.
+For standalone LJ, Tersoff, SW, EAM, and ADP potentials, the cell thickness in each periodic direction must exceed :math:`2(r_c + s)`, where :math:`r_c` is the largest cutoff and :math:`s = 1` Å is the neighbor-list skin.
+Standard NEP models can use explicit periodic images for smaller cells.
 
 Magnetic force is the negative energy derivative with respect to spin, in eV/muB.
 The spin torque, spin crossed with magnetic force, is in eV.

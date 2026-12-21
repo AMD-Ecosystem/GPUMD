@@ -20,13 +20,14 @@ Major contributors:
 
 #pragma once
 
+#include <cstring>
+
 #ifdef USE_HIP // HIP for AMD card
 #include <hip/hip_runtime.h>
 #include <hipfft/hipfft.h>
 
 // memory manipulation
 #define gpuMalloc hipMalloc
-#define gpuMallocManaged hipMallocManaged
 #define gpuHostAlloc hipHostMalloc
 #define gpuHostAllocDefault hipHostMallocDefault
 #define gpuFree hipFree
@@ -34,15 +35,16 @@ Major contributors:
 #define gpuMemcpy hipMemcpy
 #define gpuMemcpyAsync hipMemcpyAsync
 #define gpuMemcpyPeer hipMemcpyPeer
+#define gpuMemcpyPeerAsync hipMemcpyPeerAsync
 #define gpuMemcpy2DAsync hipMemcpy2DAsync
 #define gpuMemcpyFromSymbol hipMemcpyFromSymbol
 #define gpuMemcpyToSymbol hipMemcpyToSymbol
 #define gpuGetSymbolAddress hipGetSymbolAddress
 #define gpuMemcpyHostToDevice hipMemcpyHostToDevice
 #define gpuMemcpyDeviceToHost hipMemcpyDeviceToHost
-#define gpuMemcpyHostToHost hipMemcpyHostToHost
 #define gpuMemcpyDeviceToDevice hipMemcpyDeviceToDevice
 #define gpuMemset hipMemset
+#define gpuMemsetAsync hipMemsetAsync
 #define gpuMemGetInfo hipMemGetInfo
 
 // error handling
@@ -91,6 +93,8 @@ Major contributors:
 
 // blas
 #define gpublasHandle_t hipblasHandle_t
+#define gpublasStatus_t hipblasStatus_t
+#define GPUBLAS_STATUS_SUCCESS HIPBLAS_STATUS_SUCCESS
 #define gpublasSgemv hipblasSgemv
 #define gpublasSgemm hipblasSgemm
 #define gpublasSdgmm hipblasSdgmm
@@ -99,7 +103,6 @@ Major contributors:
 #define gpublasCreate hipblasCreate
 #define GPUBLAS_SIDE_LEFT HIPBLAS_SIDE_LEFT
 #define GPUBLAS_OP_N HIPBLAS_OP_N
-#define GPUBLAS_OP_T HIPBLAS_OP_T
 
 // lapack
 #define gpuFloatComplex hipFloatComplex
@@ -115,8 +118,6 @@ Major contributors:
 #define gpusolverSyevjInfo_t hipsolverSyevjInfo_t
 #define gpusolverDnCreateSyevjInfo hipsolverDnCreateSyevjInfo
 #define gpusolverDnDestroySyevjInfo hipsolverDnDestroySyevjInfo
-#define gpusolverDnZheevj_bufferSize hipsolverDnZheevj_bufferSize
-#define gpusolverDnZheevj hipsolverDnZheevj
 #define gpusolverDnZheevd_bufferSize hipsolverDnZheevd_bufferSize
 #define gpusolverDnZheevd hipsolverDnZheevd
 #define gpusolverDnDsyevj_bufferSize hipsolverDnDsyevj_bufferSize
@@ -159,7 +160,6 @@ static __device__ __inline__ double atomicAdd(double* address, double val)
 
 // memory manipulation
 #define gpuMalloc cudaMalloc
-#define gpuMallocManaged cudaMallocManaged
 #define gpuHostAlloc cudaHostAlloc
 #define gpuHostAllocDefault cudaHostAllocDefault
 #define gpuFree cudaFree
@@ -167,15 +167,16 @@ static __device__ __inline__ double atomicAdd(double* address, double val)
 #define gpuMemcpy cudaMemcpy
 #define gpuMemcpyAsync cudaMemcpyAsync
 #define gpuMemcpyPeer cudaMemcpyPeer
+#define gpuMemcpyPeerAsync cudaMemcpyPeerAsync
 #define gpuMemcpy2DAsync cudaMemcpy2DAsync
 #define gpuMemcpyFromSymbol cudaMemcpyFromSymbol
 #define gpuMemcpyToSymbol cudaMemcpyToSymbol
 #define gpuGetSymbolAddress cudaGetSymbolAddress
 #define gpuMemcpyHostToDevice cudaMemcpyHostToDevice
 #define gpuMemcpyDeviceToHost cudaMemcpyDeviceToHost
-#define gpuMemcpyHostToHost cudaMemcpyHostToHost
 #define gpuMemcpyDeviceToDevice cudaMemcpyDeviceToDevice
 #define gpuMemset cudaMemset
+#define gpuMemsetAsync cudaMemsetAsync
 #define gpuMemGetInfo cudaMemGetInfo
 
 // error handling
@@ -224,6 +225,8 @@ static __device__ __inline__ double atomicAdd(double* address, double val)
 
 // blas
 #define gpublasHandle_t cublasHandle_t
+#define gpublasStatus_t cublasStatus_t
+#define GPUBLAS_STATUS_SUCCESS CUBLAS_STATUS_SUCCESS
 #define gpublasSgemv cublasSgemv
 #define gpublasSgemm cublasSgemm
 #define gpublasSdgmm cublasSdgmm
@@ -235,7 +238,6 @@ static __device__ __inline__ double atomicAdd(double* address, double val)
 #define gpublasCreate cublasCreate
 #define GPUBLAS_SIDE_LEFT CUBLAS_SIDE_LEFT
 #define GPUBLAS_OP_N CUBLAS_OP_N
-#define GPUBLAS_OP_T CUBLAS_OP_T
 
 // lapack
 #define gpuFloatComplex cuComplex
@@ -251,8 +253,6 @@ static __device__ __inline__ double atomicAdd(double* address, double val)
 #define gpusolverSyevjInfo_t syevjInfo_t                 // why not cusolverSyevjInfo_t?
 #define gpusolverDnCreateSyevjInfo cusolverDnCreateSyevjInfo
 #define gpusolverDnDestroySyevjInfo cusolverDnDestroySyevjInfo
-#define gpusolverDnZheevj_bufferSize cusolverDnZheevj_bufferSize
-#define gpusolverDnZheevj cusolverDnZheevj
 #define gpusolverDnZheevd_bufferSize cusolverDnZheevd_bufferSize
 #define gpusolverDnZheevd cusolverDnZheevd
 #define gpusolverDnDsyevj_bufferSize cusolverDnDsyevj_bufferSize

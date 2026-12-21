@@ -349,7 +349,7 @@ void Replica_Neighbor::update_list(
   const int total_cells = N_cells * number_of_replicas;
 
   // The cell count of the last build is reused when no rebuild is needed.
-  if (total_cells > cell_count_.size()) {
+  if (static_cast<size_t>(total_cells) > cell_count_.size()) {
     CHECK(gpuStreamSynchronize(stream));
     cell_count_.resize(total_cells);
     cell_count_sum_.resize(total_cells);
@@ -427,6 +427,7 @@ void Replica_Neighbor::update_list(
     rc_inv_cell_list);
   GPU_CHECK_KERNEL
 
+  const int MN = NL.size() / NN.size();
   gpu_find_neighbor_ON1<<<grid_size, block_size, 0, stream>>>(
     rebuild_.data(),
     box,
@@ -447,8 +448,6 @@ void Replica_Neighbor::update_list(
     rc_neighbor * rc_neighbor);
   GPU_CHECK_KERNEL
 
-  // the list capacity per atom is fixed by initialize()
-  const int MN = NL.size() / NN.size();
   gpu_sort_neighbor_list_if_rebuilt<<<N, std::min(1024, MN), MN * sizeof(int), stream>>>(
     rebuild_.data(), N, NN.data(), NL.data());
   GPU_CHECK_KERNEL

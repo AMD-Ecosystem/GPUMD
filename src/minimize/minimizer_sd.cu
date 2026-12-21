@@ -24,7 +24,6 @@ Major contributors:
 #include "minimizer_sd.cuh"
 #include "model/atom.cuh"
 #include "utilities/gpu_macro.cuh"
-#include <cstring>
 
 #define MIN_POSITION_STEP 1e-8
 
@@ -78,6 +77,7 @@ void Minimizer_SD::compute(
   std::vector<Group>& group)
 {
   force.compute(
+    atom.number_of_atoms,
     box,
     position_per_atom,
     atom.type,
@@ -123,6 +123,7 @@ void Minimizer_SD::compute(
     }
 
     force.compute(
+      atom.number_of_atoms,
       box,
       position_per_atom_temp_,
       atom.type,
@@ -133,7 +134,7 @@ void Minimizer_SD::compute(
 
     ++number_of_force_evaluations;
 
-    calculate_total_potential(atom.potential_per_atom);
+    calculate_total_potential(atom.potential_per_atom, true);
 
     if (cpu_total_potential_[1] > cpu_total_potential_[0]) {
       position_step *= decreasing_factor;
