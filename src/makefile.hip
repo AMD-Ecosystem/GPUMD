@@ -95,6 +95,13 @@ nesk: $(OBJ_NESK)
 $(OBJECTS): %.o: %.cu
 	$(CC) $(CFLAGS) $(INC) $(DEPFLAGS) -c $< -o $@
 
+# ROCm 10.2 miscompiles this file for gfx11 and gfx12 in the default
+# scheduler's rematerialization stage (linker crash at -O2/-O3, wrong
+# Hessian at -O1); the ILP scheduling strategy does not run that stage.
+ifneq ($(filter gfx11% gfx12%,$(HIP_ARCH)),)
+phonon/nep_analytic_hessian.o: override CFLAGS += -mllvm -amdgpu-sched-strategy=max-ilp
+endif
+
 # Rebuild objects whose dependency files are missing, including older builds.
 $(foreach obj,$(OBJECTS),$(if $(wildcard $(basename $(obj)).d),,$(obj))): FORCE
 
