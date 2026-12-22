@@ -95,10 +95,14 @@ nesk: $(OBJ_NESK)
 $(OBJECTS): %.o: %.cu
 	$(CC) $(CFLAGS) $(INC) $(DEPFLAGS) -c $< -o $@
 
-# ROCm 10.2 miscompiles this file for gfx11 and gfx12 in the default
+# ROCm 10.2 miscompiles this file for gfx11 and gfx120x in the default
 # scheduler's rematerialization stage (linker crash at -O2/-O3, wrong
 # Hessian at -O1); the ILP scheduling strategy does not run that stage.
-ifneq ($(filter gfx11% gfx12%,$(HIP_ARCH)),)
+# The flag reaches every target of the build, so in a multi-target build
+# that includes an affected target, this file is scheduled with it for
+# the other targets too.
+comma := ,
+ifneq ($(filter gfx11% gfx120%,$(subst $(comma), ,$(HIP_ARCH))),)
 phonon/nep_analytic_hessian.o: override CFLAGS += -mllvm -amdgpu-sched-strategy=max-ilp
 endif
 
