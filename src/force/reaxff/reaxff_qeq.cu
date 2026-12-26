@@ -140,10 +140,13 @@ __global__ void gpu_qeq_build_H_and_init(
     const int nn = g_NN[i];
     for (int m = 0; m < nn; ++m) {
       const int j = g_NL[m * neighbor_stride + i];
-      real xij = static_cast<real>(r_ldg(&g_x[j]) - xi);
-      real yij = static_cast<real>(r_ldg(&g_y[j]) - yi);
-      real zij = static_cast<real>(r_ldg(&g_z[j]) - zi);
-      apply_mic(box, xij, yij, zij);
+      double dx = r_ldg(&g_x[j]) - xi;
+      double dy = r_ldg(&g_y[j]) - yi;
+      double dz = r_ldg(&g_z[j]) - zi;
+      apply_mic(box, dx, dy, dz);
+      const real xij = static_cast<real>(dx);
+      const real yij = static_cast<real>(dy);
+      const real zij = static_cast<real>(dz);
       const real r2 = xij * xij + yij * yij + zij * zij;
       if (r2 < r_cut2 && r2 > real(1.0e-10)) {
         if (count < max_nbrs) {
