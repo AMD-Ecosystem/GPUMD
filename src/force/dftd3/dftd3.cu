@@ -536,10 +536,8 @@ __global__ void find_dftd3_coordination_number_large_box(
           if (n1 == n2) {
             continue;
           }
-          float x12 = g_x[n2] - x1;
-          float y12 = g_y[n2] - y1;
-          float z12 = g_z[n2] - z1;
-          apply_mic(box, x12, y12, z12);
+          float x12, y12, z12;
+          apply_mic_and_cast_to_float(box, g_x[n2] - x1, g_y[n2] - y1, g_z[n2] - z1, x12, y12, z12);
           float r12[3] = {x12, y12, z12};
           float d12_2 = r12[0] * r12[0] + r12[1] * r12[1] + r12[2] * r12[2];
           if (d12_2 < rc * rc) {
@@ -639,10 +637,8 @@ __global__ void find_dftd3_force_large_box(
           if (n1 == n2) {
             continue;
           }
-          float x12 = g_x[n2] - x1;
-          float y12 = g_y[n2] - y1;
-          float z12 = g_z[n2] - z1;
-          apply_mic(box, x12, y12, z12);
+          float x12, y12, z12;
+          apply_mic_and_cast_to_float(box, g_x[n2] - x1, g_y[n2] - y1, g_z[n2] - z1, x12, y12, z12);
           float r12[3] = {x12, y12, z12};
           float d12_2 = r12[0] * r12[0] + r12[1] * r12[1] + r12[2] * r12[2];
           if (d12_2 < rc * rc) {
@@ -790,10 +786,8 @@ __global__ void find_dftd3_force_extra_large_box(
           if (n1 == n2) {
             continue;
           }
-          float x12 = g_x[n2] - x1;
-          float y12 = g_y[n2] - y1;
-          float z12 = g_z[n2] - z1;
-          apply_mic(box, x12, y12, z12);
+          float x12, y12, z12;
+          apply_mic_and_cast_to_float(box, g_x[n2] - x1, g_y[n2] - y1, g_z[n2] - z1, x12, y12, z12);
           float r12[3] = {x12, y12, z12};
           float d12_2 = r12[0] * r12[0] + r12[1] * r12[1] + r12[2] * r12[2];
           if (d12_2 < rc * rc) {

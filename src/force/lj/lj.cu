@@ -113,10 +113,8 @@ static __global__ void gpu_find_force(
       int n2 = g_neighbor_list[n1 + candidate_stride * i1];
       int type2 = g_type[n2];
 
-      float x12 = g_x[n2] - x1;
-      float y12 = g_y[n2] - y1;
-      float z12 = g_z[n2] - z1;
-      apply_mic(box, x12, y12, z12);
+      float x12, y12, z12;
+      apply_mic_and_cast_to_float(box, g_x[n2] - x1, g_y[n2] - y1, g_z[n2] - z1, x12, y12, z12);
       float d12sq = x12 * x12 + y12 * y12 + z12 * z12;
 
       float p2, f2;
