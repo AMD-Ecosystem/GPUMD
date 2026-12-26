@@ -19,6 +19,7 @@ Major contributors:
 ------------------------------------------------------------------------------*/
 
 #include "extrapolation.cuh"
+#include "measure/sample.cuh"
 #include "utilities/gpu_macro.cuh"
 #include <limits>
 
@@ -115,6 +116,7 @@ Extrapolation::Extrapolation(const std::vector<std::string>& tokens)
 void Extrapolation::pre_run(
   const int, const double, Integrate&, std::vector<Group>&, Atom& atom, Box& box, Force&)
 {
+  sample_every(check_interval);
   int N = atom.number_of_atoms;
   printf("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n");
   printf("Initializing extrapolation grade calculation...\n");
@@ -134,21 +136,27 @@ void Extrapolation::pre_run(
   blas_A.resize(N);
   blas_x.resize(N);
   blas_y.resize(N);
-  cpu_blas_A.assign(N, nullptr);
-  asi_list.clear();
+  cpu_blas_A.resize(N);
   cpu_blas_x.resize(N);
   cpu_blas_y.resize(N);
+  asi_list.clear();
+  asi_list.resize(atom.type_symbols.size());
   load_asi();
   for (int i = 0; i < N; i++) {
     const size_t offset = static_cast<size_t>(i) * B_size_per_atom;
+    cpu_blas_A[i] = asi_list[atom.cpu_type[i]].data();
+    if (cpu_blas_A[i] == nullptr) {
+      PRINT_INPUT_ERROR("ASI file is missing a matrix for an atom type in model.xyz.");
+    }
     cpu_blas_x[i] = nep_extrapolation->get_B_projection() + offset;
     cpu_blas_y[i] = gamma_full.data() + offset;
   }
+  printf("ASI successfully loaded!\n");
   blas_A.copy_from_host(cpu_blas_A.data());
   blas_x.copy_from_host(cpu_blas_x.data());
   blas_y.copy_from_host(cpu_blas_y.data());
 
-  gpublasCreate(&handle);
+  CHECK_BLAS(gpublasCreate(&handle));
   printf("gamma_low:      %f\n", gamma_low);
   printf("gamma_high:     %f\n", gamma_high);
   printf("check_interval: %d\n", check_interval);
@@ -160,7 +168,7 @@ void Extrapolation::post_run(const int, const double, Integrate&, Atom&, Box&)
 {
   printf("Closing extrapolation dump file...\n");
   fclose(f);
-  gpublasDestroy(handle);
+  CHECK_BLAS(gpublasDestroy(handle));
 };
 
 void Extrapolation::load_asi()
@@ -204,21 +212,11 @@ void Extrapolation::load_asi()
       // ASI files may contain additional elements absent from the model.
       if (type_of_atom < 0)
         continue;
-      asi_list.emplace_back(B_size);
-      auto& asi = asi_list.back();
+      auto& asi = asi_list[type_of_atom];
+      if (asi.size() != B_size)
+        asi.resize(B_size);
       asi.copy_from_host(cpu_asi.data());
-      for (int j = 0; j < atom->number_of_atoms; j++) {
-        if (atom->cpu_type[j] == type_of_atom) {
-          cpu_blas_A[j] = asi.data();
-        }
-      }
     }
-    for (const auto* matrix : cpu_blas_A) {
-      if (matrix == nullptr) {
-        PRINT_INPUT_ERROR("ASI file is missing a matrix for an atom type in model.xyz.");
-      }
-    }
-    printf("ASI successfully loaded!\n");
     f.close();
   } else {
     PRINT_INPUT_ERROR("Fail to open ASI file!");
@@ -236,25 +234,22 @@ void Extrapolation::end_of_step(
   GPU_Vector<double>&,
   Force&)
 {
-  if (step % check_interval == 0) {
-    calculate_gamma();
-    max_gamma = 0;
-    for (int i = 0; i < atom.number_of_atoms; i++) {
-      if (cpu_gamma[i] > max_gamma)
-        max_gamma = cpu_gamma[i];
-    }
-    if (max_gamma > gamma_high) {
-      dump();
-      printf("Current step: %d, gamma = %f\n", step, max_gamma);
-      PRINT_RUNTIME_ERROR(
-        "The extrapolation grade exceeds the upperlimit. Terminating the simulation.");
-    }
-    if (max_gamma >= gamma_low) {
-      if (step == 0 || step - last_dump >= dump_interval) {
-        last_dump = step;
-        dump();
-      }
-    }
+  const int completed = step + 1;
+  calculate_gamma();
+  max_gamma = 0;
+  for (int i = 0; i < atom.number_of_atoms; i++) {
+    if (cpu_gamma[i] > max_gamma)
+      max_gamma = cpu_gamma[i];
+  }
+  if (max_gamma > gamma_high) {
+    dump();
+    printf("Current step: %d, gamma = %f\n", completed, max_gamma);
+    PRINT_RUNTIME_ERROR(
+      "The extrapolation grade exceeds the upperlimit. Terminating the simulation.");
+  }
+  if (max_gamma >= gamma_low && (!last_dump || completed - last_dump >= dump_interval)) {
+    last_dump = completed;
+    dump();
   }
 }
 
@@ -267,7 +262,7 @@ void Extrapolation::calculate_gamma()
 
 #if defined(__CUDACC__) && (CUDA_VERSION < 12000)
   for (int i = 0; i < N; i++) {
-    gpublasDgemv(
+    CHECK_BLAS(gpublasDgemv(
       handle,
       GPUBLAS_OP_N,
       B_size_per_atom,
@@ -279,10 +274,10 @@ void Extrapolation::calculate_gamma()
       1,
       &beta,
       cpu_blas_y[i],
-      1);
+      1));
   }
 #else
-  gpublasDgemvBatched(
+  CHECK_BLAS(gpublasDgemvBatched(
     handle,
     GPUBLAS_OP_N,
     B_size_per_atom,
@@ -295,7 +290,7 @@ void Extrapolation::calculate_gamma()
     &beta,
     blas_y.data(),
     1,
-    N);
+    N));
 #endif
 
   gpu_calculate_max_gamma<<<(N - 1) / 128 + 1, 128>>>(
@@ -307,7 +302,7 @@ void Extrapolation::calculate_gamma()
 void Extrapolation::dump()
 {
   const int num_atoms_total = atom->number_of_atoms;
-  atom->position_per_atom.copy_to_host(atom->cpu_position_per_atom.data());
+  const auto& position = sample_->position.get(*atom);
 
   // line 1
   fprintf(f, "%d\n", num_atoms_total);
@@ -340,7 +335,7 @@ void Extrapolation::dump()
   for (int n = 0; n < num_atoms_total; n++) {
     fprintf(f, "%s", atom->get_symbol(n).c_str());
     for (int d = 0; d < 3; ++d) {
-      fprintf(f, " %.8f", atom->cpu_position_per_atom[n + num_atoms_total * d]);
+      fprintf(f, " %.8f", position[n + num_atoms_total * d]);
     }
     fprintf(f, " %8f\n", cpu_gamma[n]);
   }

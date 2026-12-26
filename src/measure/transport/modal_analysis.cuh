@@ -15,6 +15,7 @@
 
 #pragma once
 #include "measure/action.cuh"
+#include "transport_buffer.cuh"
 #include "utilities/common.cuh"
 #include "utilities/gpu_vector.cuh"
 #ifdef USE_HIP
@@ -48,25 +49,6 @@ public:
   int num_modes;          // total number of modes to consider
   int atom_begin;         // Beginning atom group/type
   int atom_end;           // End atom group/type
-
-  // Data structures
-  // eigenvectors x,y, and z
-  GPU_Vector<float> eigx;
-  GPU_Vector<float> eigy;
-  GPU_Vector<float> eigz;
-
-  // modal velocities
-  GPU_Vector<float> xdot;
-
-  // precalculated mass values
-  GPU_Vector<float> sqrtmass;
-  GPU_Vector<float> rsqrtmass;
-
-  // modal heat currents
-  GPU_Vector<float> jmx;
-  GPU_Vector<float> jmy;
-  GPU_Vector<float> jmz;
-  GPU_Vector<float> jm;
 
   GPU_Vector<float> bin_out; // modal binning structure
   GPU_Vector<int> bin_count; // Number of modes per bin when f_flag=1
@@ -119,33 +101,39 @@ public:
 private:
   int samples_per_output_; // samples to be averaged for output
   int num_bins_;           // number of bins to output
-  int N1_;                 // Atom starting index
-  int N2_;                 // Atom ending index
-  int num_participating_;  // Number of particles participating
   int num_heat_stored_;    // Number of stored heat current elements
 
   double fe_x_ = 0.0;
   double fe_y_ = 0.0;
   double fe_z_ = 0.0;
   double fe_;
-  GPU_Vector<double> force_sum_;
+  TransportBuffer force_sum_;
+  GPU_Vector<int> participating_atoms_;
+  GPU_Vector<int> bin_modes_;
   std::vector<float> cpu_bin_out_;
 
-  gpublasHandle_t ma_handle_;
+  struct Projection {
+    int count;
+    gpublasHandle_t handle;
+    GPU_Vector<float> eigenvectors[3];
+    GPU_Vector<float> sqrtmass, rsqrtmass;
+    GPU_Vector<float> weighted_velocity[3], scaled_virial[3];
+    GPU_Vector<float> modal_velocity, projected_virial[3];
 
-  // stress by square root mass (intermediate term)
-  GPU_Vector<float> smx_;
-  GPU_Vector<float> smy_;
-  GPU_Vector<float> smz_;
+    void prepare(int num_modes, const int* ids, const GPU_Vector<double>& mass);
+    void project(
+      int num_modes,
+      const int* ids,
+      const GPU_Vector<double>& velocity_per_atom,
+      const GPU_Vector<double>& virial_per_atom);
+  };
 
-  // sqrt(mass)*velocity (intermediate term)
-  GPU_Vector<float> mvx_;
-  GPU_Vector<float> mvy_;
-  GPU_Vector<float> mvz_;
+  Projection projection_;
+  GPU_Vector<float> jm;
 
   void compute_heat(
     const GPU_Vector<double>& velocity_per_atom, const GPU_Vector<double>& virial_per_atom);
 
-  void setN(const std::vector<int>& cpu_type_size);
+  void set_participating_atoms(const Atom& atom);
   void read_eigenvectors(std::ifstream& eigfile);
 };

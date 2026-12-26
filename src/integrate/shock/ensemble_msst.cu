@@ -65,12 +65,13 @@ static __global__ void gpu_msst_v(
   const int shock_direction,
   const double omega,
   const double* g_vsum,
+  double total_vsum,
   const double volume,
   double dthalf)
 {
   const int n = threadIdx.x + blockIdx.x * blockDim.x;
   if (n < N) {
-    const double vsum = g_vsum[0];
+    const double vsum = g_vsum ? g_vsum[0] : total_vsum;
     double mass = g_mass[n];
     double mass_inv = 1.0 / mass;
     double C[3] = {g_f[n] * mass_inv, g_f[n + N] * mass_inv, g_f[n + 2 * N] * mass_inv};
@@ -120,24 +121,28 @@ Ensemble_MSST::Ensemble_MSST(const std::vector<std::string>& tokens)
   if (!is_valid_real(tokens[3], &vs))
     PRINT_INPUT_ERROR("Invalid shock velocity value.");
 
+  bool qmass_given = false;
+  bool mu_given = false;
   int i = 4;
   while (i < num_params) {
     if (tokens[i] == "qmass") {
       if (i + 1 >= num_params)
         PRINT_INPUT_ERROR("Missing value for qmass keyword.");
-      if (!is_valid_real(tokens[i + 1], &qmass))
+      if (!is_valid_real(tokens[i + 1], &qmass) || qmass <= 0.0)
         PRINT_INPUT_ERROR("Invalid qmass value.");
+      qmass_given = true;
       i += 2;
     } else if (tokens[i] == "mu") {
       if (i + 1 >= num_params)
         PRINT_INPUT_ERROR("Missing value for mu keyword.");
-      if (!is_valid_real(tokens[i + 1], &mu))
+      if (!is_valid_real(tokens[i + 1], &mu) || mu < 0.0)
         PRINT_INPUT_ERROR("Invalid mu value.");
+      mu_given = true;
       i += 2;
     } else if (tokens[i] == "tscale") {
       if (i + 1 >= num_params)
         PRINT_INPUT_ERROR("Missing value for tscale keyword.");
-      if (!is_valid_real(tokens[i + 1], &tscale))
+      if (!is_valid_real(tokens[i + 1], &tscale) || tscale < 0.0 || tscale >= 1.0)
         PRINT_INPUT_ERROR("Invalid tscale value.");
       i += 2;
     } else if (tokens[i] == "p0") {
@@ -151,7 +156,7 @@ Ensemble_MSST::Ensemble_MSST(const std::vector<std::string>& tokens)
     } else if (tokens[i] == "v0") {
       if (i + 1 >= num_params)
         PRINT_INPUT_ERROR("Missing value for v0 keyword.");
-      if (!is_valid_real(tokens[i + 1], &v0))
+      if (!is_valid_real(tokens[i + 1], &v0) || v0 <= 0.0)
         PRINT_INPUT_ERROR("Invalid v0 value.");
       v0_given = true;
       i += 2;
@@ -167,6 +172,10 @@ Ensemble_MSST::Ensemble_MSST(const std::vector<std::string>& tokens)
     }
   }
 
+  if (!qmass_given || !mu_given) {
+    PRINT_INPUT_ERROR("ensemble msst requires both qmass and mu.");
+  }
+
   printf(
     "Performing MSST simulation in direction %d with shock velocity = %f, qmass = %f, mu = %f\n",
     shock_direction,
@@ -175,14 +184,12 @@ Ensemble_MSST::Ensemble_MSST(const std::vector<std::string>& tokens)
     mu);
   vs *= 0.01;
   vs *= TIME_UNIT_CONVERSION;
-  gpu_vsum.resize(1);
 }
 
 void Ensemble_MSST::find_thermo(
   const Box& box, const std::vector<Group>& group, const Atom& atom, GPU_Vector<double>& thermo)
 {
-  Ensemble::find_thermo(box.get_volume(), group, atom, thermo);
-  thermo.copy_to_host(thermo_cpu.data());
+  Ensemble::find_thermo(box.get_volume(), group, atom, thermo, thermo_cpu.data(), 8);
   ke = 1.5 * kB * N * thermo_cpu[0];
   etotal = ke + thermo_cpu[1];
   vol = box.get_volume();
@@ -202,7 +209,12 @@ void Ensemble_MSST::init(
   N = atom.number_of_atoms;
   dthalf = initial_time_step / 2;
   thermo_cpu.resize(thermo.size());
-  gpu_v_backup.resize(atom.cpu_velocity_per_atom.size());
+  gpu_vsum.resize(local_count());
+  gpu_v_backup.resize(local_count());
+  for (auto local_atoms : get_local_atoms(atom)) {
+    const int p = local_atoms.index;
+    gpu_vsum[p].resize(1);
+  }
   find_thermo(box, group, atom, thermo);
   if (!v0_given)
     v0 = vol;
@@ -218,14 +230,23 @@ void Ensemble_MSST::init(
 
   omega = -sqrt(tscale * total_mass / qmass * ke);
 
-  scale_velocity_global(sqrt(1.0 - tscale), atom.velocity_per_atom);
+  scale_velocity_global(sqrt(1.0 - tscale), atom);
 
   printf("    Initial strain rate %f, reduce temperature by %f\n", omega / v0, tscale);
 }
 
-void Ensemble_MSST::get_vsum(const Atom& atom)
+void Ensemble_MSST::get_vsum(Atom& atom)
 {
-  gpu_get_vsum<<<1, 1024>>>(N, atom.velocity_per_atom.data(), gpu_vsum.data());
+  for (auto local_atoms : get_local_atoms(atom)) {
+    const int n = local_atoms.atom.number_of_atoms;
+    if (!n)
+      continue;
+    gpu_get_vsum<<<1, 1024, 0, local_atoms.stream>>>(
+      n, local_atoms.atom.velocity_per_atom.data(), gpu_vsum[local_atoms.index].data());
+    GPU_CHECK_KERNEL
+  }
+  if (local_count() > 1)
+    get_local_atoms(atom).reduce_sum(gpu_vsum.data(), &total_vsum, 1);
 }
 
 void Ensemble_MSST::remap(const double dilation, Box& box, Atom& atom)
@@ -233,12 +254,17 @@ void Ensemble_MSST::remap(const double dilation, Box& box, Atom& atom)
   box.cpu_h[shock_direction * 4] *= dilation;
   box.get_inverse();
 
-  gpu_remap<<<(N - 1) / 128 + 1, 128>>>(
-    N,
-    dilation,
-    atom.position_per_atom.data() + shock_direction * N,
-    atom.velocity_per_atom.data() + shock_direction * N);
-  GPU_CHECK_KERNEL
+  for (auto local_atoms : get_local_atoms(atom)) {
+    const int n = local_atoms.atom.number_of_atoms;
+    if (!n)
+      continue;
+    gpu_remap<<<(n - 1) / 128 + 1, 128, 0, local_atoms.stream>>>(
+      n,
+      dilation,
+      local_atoms.atom.position_per_atom.data() + shock_direction * n,
+      local_atoms.atom.velocity_per_atom.data() + shock_direction * n);
+    GPU_CHECK_KERNEL
+  }
 }
 
 void Ensemble_MSST::get_conserved(
@@ -283,17 +309,25 @@ void Ensemble_MSST::get_omega()
 void Ensemble_MSST::msst_v(Atom& atom)
 {
   // propagate particle velocities 1/2 step
-  gpu_msst_v<<<(N - 1) / 128 + 1, 128>>>(
-    N,
-    atom.force_per_atom.data(),
-    atom.velocity_per_atom.data(),
-    atom.mass.data(),
-    mu,
-    shock_direction,
-    omega,
-    gpu_vsum.data(),
-    vol,
-    dthalf);
+  for (auto local_atoms : get_local_atoms(atom)) {
+    const int p = local_atoms.index;
+    const int n = local_atoms.atom.number_of_atoms;
+    if (!n)
+      continue;
+    gpu_msst_v<<<(n - 1) / 128 + 1, 128, 0, local_atoms.stream>>>(
+      n,
+      local_atoms.atom.force_per_atom.data(),
+      local_atoms.atom.velocity_per_atom.data(),
+      local_atoms.atom.mass.data(),
+      mu,
+      shock_direction,
+      omega,
+      local_count() > 1 ? nullptr : gpu_vsum[p].data(),
+      total_vsum,
+      vol,
+      dthalf);
+    GPU_CHECK_KERNEL
+  }
 }
 
 void Ensemble_MSST::initialize_run(const double time_step, Atom&, Box&, const std::vector<Group>&)
@@ -312,6 +346,24 @@ void Ensemble_MSST::initialize_before_first_step(
   init(box, group, atom, thermo);
 }
 
+void Ensemble_MSST::save_velocity(Atom& atom, bool restore)
+{
+  for (auto local_atoms : get_local_atoms(atom)) {
+    const int p = local_atoms.index;
+    auto& v = local_atoms.atom.velocity_per_atom;
+    if (!v.size())
+      continue;
+    auto& backup = gpu_v_backup[p];
+    if (backup.size() != v.size())
+      backup.resize(v.size());
+    if (restore) {
+      v.copy_from_device_async(backup.data(), local_atoms.stream);
+    } else {
+      backup.copy_from_device_async(v.data(), local_atoms.stream);
+    }
+  }
+}
+
 void Ensemble_MSST::compute1(
   const double,
   const int step,
@@ -325,22 +377,14 @@ void Ensemble_MSST::compute1(
   get_omega();
 
   get_vsum(atom);
-  CHECK(gpuMemcpy(
-    gpu_v_backup.data(),
-    atom.velocity_per_atom.data(),
-    sizeof(double) * gpu_v_backup.size(),
-    gpuMemcpyDeviceToDevice));
+  save_velocity(atom, false);
 
   // propagate velocity sum 1/2 step by temporarily propagating the velocities
   msst_v(atom);
   get_vsum(atom);
 
   // reset the velocities
-  CHECK(gpuMemcpy(
-    atom.velocity_per_atom.data(),
-    gpu_v_backup.data(),
-    sizeof(double) * gpu_v_backup.size(),
-    gpuMemcpyDeviceToDevice));
+  save_velocity(atom, true);
 
   // propagate velocities 1/2 step using the new velocity sum
   msst_v(atom);

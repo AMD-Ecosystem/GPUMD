@@ -22,7 +22,10 @@
 #include "utilities/nep_utilities.cuh"
 #include <cstdint>
 #include <stdio.h>
+#include <string>
 #include <vector>
+
+std::vector<std::string> ilp_nep_files(const char* filename);
 
 // C, h-BN, TMD
 struct ILP_NEP_Status {
@@ -48,6 +51,7 @@ struct NEP_Data_ {
 };
 
 struct ILP_Para {
+  bool sublayer[MAX_TYPE_ILP_NEP] = {};
   float d[MAX_TYPE_ILP_NEP][MAX_TYPE_ILP_NEP];
   float d_Seff[MAX_TYPE_ILP_NEP][MAX_TYPE_ILP_NEP]; // d / S_R / r_eff
   float C_6[MAX_TYPE_ILP_NEP][MAX_TYPE_ILP_NEP];
@@ -61,7 +65,8 @@ struct ILP_Para {
 };
 
 // define paramb memory location
-#define PTRQS 0                      // q_scaler pointer, followed by padding
+#define PTRQS 0                      // q_scaler pointer (words 0..1)
+#define SMOOTH_CUTOFF 2              // smooth_cutoff (reuses padding word 2)
 #define VERSION 3                    // nep version
 #define RCR 4                        // rc_radial
 #define RCA 5                        // rc_angular
@@ -103,11 +108,17 @@ struct ILP_Para {
 
 #define FLT_PTR(m) ((float*)*((uintptr_t*)(m)))
 
+static_assert(PTR_OFFSET <= 2, "PTRQS must not overlap SMOOTH_CUTOFF");
+static_assert(
+  (H_PAR_OFFSET * SIZEOF_INT) % alignof(uintptr_t) == 0,
+  "H_PAR_OFFSET must preserve pointer alignment");
+
 class ILP_NEP : public Potential
 {
 public:
   struct ParaMB {
-    int version = 4;            // NEP version
+    int version = 4; // NEP version
+    int smooth_cutoff = 1;
     float rc_radial = 0.0f;     // radial cutoff
     float rc_angular = 0.0f;    // angular cutoff
     float rcinv_radial = 0.0f;  // inverse of the radial cutoff
@@ -142,22 +153,24 @@ public:
 
   ILP_NEP(FILE*, FILE*, int, int);
   virtual ~ILP_NEP(void);
-  void compute(
-    const int number_of_atoms,
-    Box& box,
-    const GPU_Vector<int>& type,
-    const GPU_Vector<double>& position,
-    GPU_Vector<double>& potential,
-    GPU_Vector<double>& force,
-    GPU_Vector<double>& virial,
-    const std::vector<Group>& group,
-    const float) override;
 
 protected:
+  void compute_forces(
+    const Force_Domain& domain,
+    const Candidate_List& candidates,
+    const Force_Context& context) override;
+
+  int neighbor_calls_ = 0;
   ILP_Para ilp_para_;
   ILP_Data ilp_data_;
 
 private:
+  void resize_workspace(int num_atoms);
+  void update_neighbors(
+    const Force_Domain& domain,
+    const Candidate_List& candidates,
+    const ILP_Layers& layers,
+    const int* nep_group);
   GPU_Vector<ILP_NEP_Status> neighbor_error_;
   int num_nep_ = 0;           // number of NEP file
   int max_MN_angular_ = 0;    // max of parambs_[i].MN_angular
@@ -181,7 +194,6 @@ private:
   int nep_group_method_ = 0;
 
   // true if element type is in the sublayer
-  GPU_Vector<bool> sublayer_flag_gpu_;
 
   // save max nep rcut to make sure pbc
   float max_nep_rc_ = 0.0f;

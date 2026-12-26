@@ -21,12 +21,31 @@ Major contributors:
 */
 
 #include "glsd.cuh"
-#include "integrate/ensemble_lan.cuh"
 #include "integrator.cuh"
 #include "noise.cuh"
 #include "sib.cuh"
 #include "spin_ensemble.cuh"
 #include "tspin.cuh"
+
+Spin_Integrator::Spin_Integrator(Local_Atom_Range atoms, bool inertial) : atoms_(atoms)
+{
+  if (!inertial)
+    atoms.global().spin_velocity_initialized = false;
+  for (auto local_atoms : atoms) {
+    auto& atom_data = local_atoms.atom;
+    const size_t size = 3 * static_cast<size_t>(atom_data.number_of_atoms);
+    if (
+      !atom_data.has_spin || atom_data.spin_per_atom.size() != size ||
+      atom_data.mforce_per_atom.size() != size || atom_data.spin_velocity_per_atom.size() != size ||
+      atom_data.type.size() != static_cast<size_t>(atom_data.number_of_atoms))
+      PRINT_INPUT_ERROR(
+        "Spin integration requires complete spin, mforce, spin velocity and type arrays.");
+    if (!inertial) {
+      atom_data.spin_velocity_initialized = false;
+      atom_data.spin_velocity_per_atom.fill_async(0.0, local_atoms.stream);
+    }
+  }
+}
 
 // Independent OU increments for the two half steps and the two kinds of velocity.
 // Components 0..2 are reserved for the SIB/GLSD stochastic spin equations.
@@ -36,6 +55,8 @@ static __global__ void thermostat_velocity(
   double sigma,
   const double* mass,
   const double* factor,
+  const int* type,
+  const int* global_id,
   const int* labels,
   int fixed,
   int seed,
@@ -44,54 +65,72 @@ static __global__ void thermostat_velocity(
   double* velocity)
 {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= n || (labels && labels[i] == fixed) || (factor && factor[i] == 0.0))
+  if (i >= n || (labels && labels[i] == fixed) || (factor && factor[type[i]] == 0.0))
     return;
-  const double amplitude = sigma / sqrt(mass[i] * (factor ? factor[i] : 1.0));
+  const int id = global_id ? global_id[i] : i;
+  const double amplitude = sigma / sqrt(mass[i] * (factor ? factor[type[i]] : 1.0));
   for (int d = 0; d < 3; ++d) {
     const double noise =
-      amplitude == 0.0 ? 0.0 : amplitude * gaussian(seed, i + 1, step, component + d);
+      amplitude == 0.0 ? 0.0 : amplitude * gaussian(seed, id + 1, step, component + d);
     velocity[d * n + i] = c * velocity[d * n + i] + noise;
   }
 }
 
 void Spin_Ensemble::langevin_half(bool first, int step, const std::vector<Group>& group, Atom& atom)
 {
-  const int n = atom.number_of_atoms;
   const double c = exp(-0.5 / temperature_coupling_);
   const double sigma = sqrt(-expm1(-1.0 / temperature_coupling_) * K_B * temperature);
   const int seed = use_spin_tspin_ ? spin_seed_ : spin_dynamics_seed_;
   const int component = first ? 3 : 9;
-  thermostat_velocity<<<(n + 127) / 128, 128>>>(
-    n,
-    c,
-    sigma,
-    atom.mass.data(),
-    nullptr,
-    fixed_group >= 0 ? group[fixed_grouping_method].label.data() : nullptr,
-    fixed_group,
-    seed,
-    step,
-    component,
-    atom.velocity_per_atom.data());
-  GPU_CHECK_KERNEL
-  // Fixed atoms anchor the lattice and remove the free translation mode.
-  if (fixed_group < 0 || group[fixed_grouping_method].cpu_size[fixed_group] == 0)
-    Ensemble_LAN::remove_center_of_mass_velocity(atom.mass, atom.velocity_per_atom);
-  if (use_spin_tspin_) {
-    const auto& tspin = static_cast<const Spin_TSPIN&>(*spin_integrator_);
-    thermostat_velocity<<<(n + 127) / 128, 128>>>(
+  for (auto local_atoms : get_local_atoms(atom)) {
+    auto& atom_data = local_atoms.atom;
+    const int n = atom_data.number_of_atoms;
+    if (!n)
+      continue;
+    const auto& groups = local_atoms.groups(group);
+    thermostat_velocity<<<(n + 127) / 128, 128, 0, local_atoms.stream>>>(
       n,
       c,
       sigma,
-      atom.mass.data(),
-      tspin.mass_factors(),
+      atom_data.mass.data(),
       nullptr,
-      -1,
+      nullptr,
+      local_atoms.global_id,
+      fixed_group >= 0 ? groups[fixed_grouping_method].label.data() : nullptr,
+      fixed_group,
       seed,
       step,
-      component + 3,
-      atom.spin_velocity_per_atom.data());
+      component,
+      atom_data.velocity_per_atom.data());
     GPU_CHECK_KERNEL
+  }
+  if (fixed_group < 0 || group[fixed_grouping_method].cpu_size[fixed_group] == 0) {
+    momentum_.remove_momentum(get_local_atoms(atom));
+  }
+  if (use_spin_tspin_) {
+    const auto& tspin = static_cast<const Spin_TSPIN&>(*spin_integrator_);
+    for (auto local_atoms : get_local_atoms(atom)) {
+      const int p = local_atoms.index;
+      auto& atom_data = local_atoms.atom;
+      const int n = atom_data.number_of_atoms;
+      if (!n)
+        continue;
+      thermostat_velocity<<<(n + 127) / 128, 128, 0, local_atoms.stream>>>(
+        n,
+        c,
+        sigma,
+        atom_data.mass.data(),
+        tspin.mass_factors(p),
+        atom_data.type.data(),
+        local_atoms.global_id,
+        nullptr,
+        -1,
+        seed,
+        step,
+        component + 3,
+        atom_data.spin_velocity_per_atom.data());
+      GPU_CHECK_KERNEL
+    }
   }
 }
 
@@ -114,23 +153,9 @@ void Spin_Ensemble::initialize_run(
   const auto& spin_types = potential_->spin_types();
 
   if (lattice_) {
-    lattice_->fixed_group = fixed_group;
-    lattice_->move_group = move_group;
-    lattice_->fixed_grouping_method = fixed_grouping_method;
-    lattice_->move_grouping_method = move_grouping_method;
-    if (move_group >= 0)
-      for (int i = 0; i < 3; ++i)
-        lattice_->move_velocity[i] = move_velocity[i];
-    lattice_->deform_x = deform_x;
-    lattice_->deform_y = deform_y;
-    lattice_->deform_z = deform_z;
-    lattice_->deform_xy = deform_xy;
-    lattice_->deform_xz = deform_xz;
-    lattice_->deform_yz = deform_yz;
-    lattice_->temperature = temperature;
-  }
-  if (lattice_)
+    initialize_lattice(*lattice_);
     lattice_->initialize_run(time_step, atom, box, group);
+  }
   spin_integrator_.reset();
   if (use_spin_tspin_) {
     spin_integrator_.reset(new Spin_TSPIN(
@@ -141,7 +166,7 @@ void Spin_Ensemble::initialize_run(
       spin_mass_factor_by_type_,
       spin_seed_,
       spin_types,
-      atom));
+      get_local_atoms(atom)));
     spin_integrator_->temperature = temperature;
   } else if (use_spin_sib_) {
     spin_integrator_.reset(new Spin_SIB(
@@ -149,7 +174,7 @@ void Spin_Ensemble::initialize_run(
       spin_dynamics_gamma_,
       spin_dynamics_temperature_,
       spin_dynamics_seed_,
-      atom));
+      get_local_atoms(atom)));
     spin_integrator_->temperature = temperature;
   } else if (use_spin_glsd_) {
     spin_integrator_.reset(new Spin_GLSD(
@@ -159,24 +184,16 @@ void Spin_Ensemble::initialize_run(
       spin_glsd_midpoint_tol_,
       spin_dynamics_seed_,
       spin_types,
-      atom));
+      get_local_atoms(atom)));
     spin_integrator_->temperature = temperature;
   }
 
   if (type == EnsembleType::MTTK)
-    pressure_virial_.resize(6 * static_cast<size_t>(atom.number_of_atoms));
-  if (!use_spin_tspin_) {
-    const size_t n = atom.number_of_atoms;
-    modifiers_.force.resize(3 * n);
-    modifiers_.mforce.resize(3 * n);
-    modifiers_.energy.resize(n);
-    modifiers_.virial.resize(9 * n);
-  }
+    pressure_virial_.resize(local_count());
+  if (!use_spin_tspin_)
+    modifiers_.fields().resize(local_count());
   if (uses_lattice_midpoint()) {
-    atom.enable_unwrapped_position();
-    start_position_.resize(3 * atom.number_of_atoms);
-    endpoint_position_.resize(3 * atom.number_of_atoms);
-    endpoint_images_.resize(3 * atom.number_of_atoms);
+    get_local_atoms(atom).enable_unwrapped_position();
   }
 }
 
@@ -219,8 +236,12 @@ void Spin_Ensemble::compute1(
 {
   set_step_temperature(step, steps);
   if (uses_lattice_midpoint()) {
-    atom.update_unwrapped_position(box);
-    start_position_.copy_from_device(atom.unwrapped_position.data());
+    update_unwrapped_position(atom, box);
+    start_position_.initialize(get_local_atoms(atom), 3);
+    for (auto local_atoms : get_local_atoms(atom)) {
+      start_position_.field(local_atoms)
+        .copy_from_device_async(local_atoms.atom.unwrapped_position.data(), local_atoms.stream);
+    }
     start_box_ = box;
   }
   if (lattice_)
@@ -230,11 +251,11 @@ void Spin_Ensemble::compute1(
       langevin_half(true, step, group, atom);
     velocity_verlet(true, dt, group, atom);
   }
-  spin_integrator_->compute1(dt, atom);
+  spin_integrator_->compute1(dt);
   // Capture the next potential evaluation before Actions add their increments.
   // The request is consumed there, so the corrector cannot overwrite it.
   if (!use_spin_tspin_)
-    potential_->request_force_snapshot(modifiers_);
+    potential_->request_force_snapshot(modifiers_.fields());
 }
 void Spin_Ensemble::compute2(
   double dt,
@@ -250,7 +271,7 @@ void Spin_Ensemble::compute2(
   const bool midpoint = uses_lattice_midpoint();
   // Finish the spin step and evaluate endpoint forces before the final lattice kick.
   if (use_spin_tspin_)
-    spin_integrator_->compute2(dt, atom);
+    spin_integrator_->compute2(dt);
   if (midpoint)
     refresh_endpoint(dt, force, box, atom, group, thermo);
   if (lattice_) {
@@ -270,7 +291,7 @@ void Spin_Ensemble::compute2(
     find_thermo(box.get_volume(), group, atom, thermo);
   }
   if (!use_spin_tspin_ && !midpoint) {
-    atom.update_unwrapped_position(box);
+    update_unwrapped_position(atom, box);
     refresh_endpoint(dt, force, box, atom, group, thermo);
   }
 }

@@ -53,6 +53,7 @@ Major contributors:
 #define gpuErrorMemoryAllocation hipErrorOutOfMemory
 #define gpuGetErrorString hipGetErrorString
 #define gpuGetLastError hipGetLastError
+#define gpuTrap() __builtin_trap()
 
 // device manipulation
 #define gpuSetDevice hipSetDevice
@@ -93,6 +94,8 @@ Major contributors:
 
 // blas
 #define gpublasHandle_t hipblasHandle_t
+#define gpublasStatus_t hipblasStatus_t
+#define GPUBLAS_STATUS_SUCCESS HIPBLAS_STATUS_SUCCESS
 #define gpublasSgemv hipblasSgemv
 #define gpublasSgemm hipblasSgemm
 #define gpublasSdgmm hipblasSdgmm
@@ -183,6 +186,7 @@ static __device__ __inline__ double atomicAdd(double* address, double val)
 #define gpuErrorMemoryAllocation cudaErrorMemoryAllocation
 #define gpuGetErrorString cudaGetErrorString
 #define gpuGetLastError cudaGetLastError
+#define gpuTrap() __trap()
 
 // device manipulation
 #define gpuSetDevice cudaSetDevice
@@ -223,6 +227,8 @@ static __device__ __inline__ double atomicAdd(double* address, double val)
 
 // blas
 #define gpublasHandle_t cublasHandle_t
+#define gpublasStatus_t cublasStatus_t
+#define GPUBLAS_STATUS_SUCCESS CUBLAS_STATUS_SUCCESS
 #define gpublasSgemv cublasSgemv
 #define gpublasSgemm cublasSgemm
 #define gpublasSdgmm cublasSdgmm

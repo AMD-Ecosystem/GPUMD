@@ -20,7 +20,6 @@ Major contributors:
 ------------------------------------------------------------------------------*/
 
 #include "eam_alloy.cuh"
-#include "force/neighbor.cuh"
 #include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
 #include "utilities/read_file.cuh"
@@ -35,16 +34,20 @@ Major contributors:
 #include <vector>
 #define BLOCK_SIZE_FORCE 256
 
+static void input_error(const char* filename, const std::string& message)
+{
+  PRINT_INPUT_ERROR(("EAM/alloy " + std::string(filename) + ": " + message).c_str());
+}
+
 // LAMMPS-style Hermite cubic spline using centered finite-difference derivatives.
 // Fills `out[m] = (a, b, c, d)` so that on interval m ∈ [0, n-2]:
 //   f(r) = a + b*dx + c*dx^2 + d*dx^3,  dx = r - m*h
 // For m = n-1 we store (y[n-1], y'(n-1)/h, 0, 0) — a linear extrapolation guard.
-static void compute_lammps_spline(float h, const std::vector<float>& y, std::vector<float4>& out)
+static std::vector<float4>
+compute_lammps_spline(const char* filename, float h, const std::vector<float>& y, const char* field)
 {
   const int n = static_cast<int>(y.size());
-  out.assign(n, make_float4(0.0f, 0.0f, 0.0f, 0.0f));
-  if (n < 2)
-    return;
+  std::vector<float4> out(n, make_float4(0.0f, 0.0f, 0.0f, 0.0f));
 
   // Derivative with respect to the normalized coordinate p = r/h (so dp per grid step = 1)
   std::vector<float> fp(n, 0.0f);
@@ -73,6 +76,12 @@ static void compute_lammps_spline(float h, const std::vector<float>& y, std::vec
   }
   out[n - 1].x = y[n - 1];
   out[n - 1].y = fp[n - 1] * inv_h;
+  for (const auto& c : out) {
+    if (!std::isfinite(c.x) || !std::isfinite(c.y) || !std::isfinite(c.z) || !std::isfinite(c.w)) {
+      input_error(filename, std::string("Non-finite ") + field + " spline coefficient.");
+    }
+  }
+  return out;
 }
 
 // Spline coefficients are stored interleaved as float4 = (a, b, c, d) per (type, interval),
@@ -122,38 +131,59 @@ __device__ inline void pair_value_and_deriv(
   der = c.y + (2.0f * c.z + 3.0f * c.w * dx) * dx;
 }
 
-EAMAlloy::EAMAlloy(const char* filename, const int number_of_atoms)
+EAMAlloy::EAMAlloy(const char* filename, const int number_of_atoms) : Potential("EAM-alloy")
 {
   initialize_eamalloy(filename);
 
-  neighbor_manager_.initialize_auto(eam_data_.rc, number_of_atoms);
+  rc = eam_data_.rc;
   eam_data_.d_F_rho_i_g.resize(number_of_atoms);
+}
+
+static int read_count(const char* filename, const std::string& token, const char* field)
+{
+  std::istringstream input(token);
+  int value = 0;
+  if (!(input >> value) || !input.eof() || value <= 0) {
+    input_error(filename, std::string("Invalid ") + field + ".");
+  }
+  return value;
+}
+
+static float read_value(const char* filename, const std::string& token, const char* field)
+{
+  double value = 0.0;
+  if (!is_valid_real(token, &value) || std::abs(value) > std::numeric_limits<float>::max()) {
+    input_error(filename, std::string("Invalid ") + field + " value '" + token + "'.");
+  }
+  return static_cast<float>(value);
+}
+
+static void read_section(
+  std::ifstream& file,
+  const char* filename,
+  std::vector<float>& values,
+  int count,
+  const char* field)
+{
+  std::string line;
+  while (count > 0) {
+    if (!std::getline(file, line)) {
+      input_error(filename, std::string("Incomplete ") + field + " table.");
+    }
+    for (const auto& token : get_tokens_without_comments(line)) {
+      values.push_back(read_value(filename, token, field));
+      if (--count == 0) {
+        break;
+      }
+    }
+  }
 }
 
 void EAMAlloy::initialize_eamalloy(const char* filename)
 {
-  auto fail = [filename](const std::string& message) {
-    PRINT_INPUT_ERROR(("EAM/alloy " + std::string(filename) + ": " + message).c_str());
-  };
-  auto read_count = [&](const std::string& token, const char* field) {
-    std::istringstream input(token);
-    int value = 0;
-    if (!(input >> value) || !input.eof() || value <= 0) {
-      fail(std::string("Invalid ") + field + ".");
-    }
-    return value;
-  };
-  auto read_value = [&](const std::string& token, const char* field) {
-    double value = 0.0;
-    if (!is_valid_real(token, &value) || std::abs(value) > std::numeric_limits<float>::max()) {
-      fail(std::string("Invalid ") + field + " value '" + token + "'.");
-    }
-    return static_cast<float>(value);
-  };
-
   std::ifstream file(filename);
   if (!file) {
-    fail("Cannot open file.");
+    input_error(filename, "Cannot open file.");
   }
   const auto header = get_tokens(file);
   std::string line;
@@ -161,14 +191,14 @@ void EAMAlloy::initialize_eamalloy(const char* filename)
   std::getline(file, line);
   const auto elements = get_tokens_without_comments(file);
   if (header.size() < 3 || header[0] != "eam/alloy") {
-    fail("Invalid header on line 1.");
+    input_error(filename, "Invalid header on line 1.");
   }
-  const int n = read_count(header[1], "element count");
+  const int n = read_count(filename, header[1], "element count");
   if (
     static_cast<size_t>(n) != header.size() - 2 || elements.size() != header.size() - 1 ||
-    read_count(elements[0], "element count") != n ||
+    read_count(filename, elements[0], "element count") != n ||
     !std::equal(elements.begin() + 1, elements.end(), header.begin() + 2)) {
-    fail("Element lists on lines 1 and 4 must match.");
+    input_error(filename, "Element lists on lines 1 and 4 must match.");
   }
   eam_data_.Nelements = n;
   eam_data_.elements_list.assign(elements.begin() + 1, elements.end());
@@ -181,49 +211,36 @@ void EAMAlloy::initialize_eamalloy(const char* filename)
 
   const auto grid = get_tokens_without_comments(file);
   if (grid.size() != 5) {
-    fail("Expected nrho, drho, nr, dr and cutoff on line 5.");
+    input_error(filename, "Expected nrho, drho, nr, dr and cutoff on line 5.");
   }
-  const int nrho = read_count(grid[0], "nrho");
-  const int nr = read_count(grid[2], "nr");
+  const int nrho = read_count(filename, grid[0], "nrho");
+  const int nr = read_count(filename, grid[2], "nr");
   if (nrho < 2 || nr < 2 || nrho > INT_MAX / n || nr > INT_MAX / n / n) {
-    fail("Invalid grid dimensions.");
+    input_error(filename, "Invalid grid dimensions.");
   }
   eam_data_.nrho = nrho;
   eam_data_.nr = nr;
-  eam_data_.drho = read_value(grid[1], "drho");
-  eam_data_.dr = read_value(grid[3], "dr");
-  eam_data_.rc = read_value(grid[4], "cutoff");
+  eam_data_.drho = read_value(filename, grid[1], "drho");
+  eam_data_.dr = read_value(filename, grid[3], "dr");
+  eam_data_.rc = read_value(filename, grid[4], "cutoff");
   if (eam_data_.drho <= 0.0f || eam_data_.dr <= 0.0f || eam_data_.rc <= 0.0f) {
-    fail("Grid spacings and cutoff must be positive.");
+    input_error(filename, "Grid spacings and cutoff must be positive.");
   }
   if (eam_data_.rc * (1.0f / eam_data_.dr) >= static_cast<float>(INT_MAX)) {
-    fail("Cutoff exceeds the radial index range.");
+    input_error(filename, "Cutoff exceeds the radial index range.");
   }
 
-  auto read_section = [&](std::vector<float>& values, int count, const char* field) {
-    while (count > 0) {
-      if (!std::getline(file, line)) {
-        fail(std::string("Incomplete ") + field + " table.");
-      }
-      for (const auto& token : get_tokens_without_comments(line)) {
-        values.push_back(read_value(token, field));
-        if (--count == 0) {
-          break;
-        }
-      }
-    }
-  };
   std::vector<float> F_rho, rho_r, phi_r;
   for (int i = 0; i < n; ++i) {
     if (get_tokens_without_comments(file).size() < 2) {
-      fail("Missing element data for " + eam_data_.elements_list[i] + ".");
+      input_error(filename, "Missing element data for " + eam_data_.elements_list[i] + ".");
     }
-    read_section(F_rho, nrho, "embedding");
-    read_section(rho_r, nr, "density");
+    read_section(file, filename, F_rho, nrho, "embedding");
+    read_section(file, filename, rho_r, nr, "density");
   }
   for (int i = 0; i < n; ++i) {
     for (int j = 0; j <= i; ++j) {
-      read_section(phi_r, nr, "pair");
+      read_section(file, filename, phi_r, nr, "pair");
     }
   }
 
@@ -232,27 +249,16 @@ void EAMAlloy::initialize_eamalloy(const char* filename)
   std::vector<float4> rho_r_packed(eam_data_.Nelements * eam_data_.nr);
   std::vector<float4> phi_r_packed(eam_data_.Nelements * eam_data_.Nelements * eam_data_.nr);
 
-  auto make_spline = [&](float h, const std::vector<float>& y, const char* field) {
-    std::vector<float4> coef;
-    compute_lammps_spline(h, y, coef);
-    for (const auto& c : coef) {
-      if (
-        !std::isfinite(c.x) || !std::isfinite(c.y) || !std::isfinite(c.z) || !std::isfinite(c.w)) {
-        fail(std::string("Non-finite ") + field + " spline coefficient.");
-      }
-    }
-    return coef;
-  };
   for (int i = 0; i < eam_data_.Nelements; ++i) {
     std::vector<float> y(
       F_rho.begin() + i * eam_data_.nrho, F_rho.begin() + (i + 1) * eam_data_.nrho);
-    const auto coef = make_spline(eam_data_.drho, y, "embedding");
+    const auto coef = compute_lammps_spline(filename, eam_data_.drho, y, "embedding");
     std::copy(coef.begin(), coef.end(), F_rho_packed.begin() + i * eam_data_.nrho);
   }
 
   for (int i = 0; i < eam_data_.Nelements; ++i) {
     std::vector<float> y(rho_r.begin() + i * eam_data_.nr, rho_r.begin() + (i + 1) * eam_data_.nr);
-    const auto coef = make_spline(eam_data_.dr, y, "density");
+    const auto coef = compute_lammps_spline(filename, eam_data_.dr, y, "density");
     std::copy(coef.begin(), coef.end(), rho_r_packed.begin() + i * eam_data_.nr);
   }
 
@@ -261,7 +267,7 @@ void EAMAlloy::initialize_eamalloy(const char* filename)
     for (int j = 0; j <= i; ++j) {
       std::vector<float> y(pair, pair + nr);
       pair += nr;
-      const auto coef = make_spline(eam_data_.dr, y, "pair");
+      const auto coef = compute_lammps_spline(filename, eam_data_.dr, y, "pair");
       std::copy(coef.begin(), coef.end(), phi_r_packed.begin() + (i * n + j) * nr);
       if (i != j) {
         std::copy(coef.begin(), coef.end(), phi_r_packed.begin() + (j * n + i) * nr);
@@ -281,6 +287,8 @@ EAMAlloy::~EAMAlloy() = default;
 
 static __global__ void find_force_eam_step1(
   const int N,
+  const int num_owned,
+  const size_t candidate_stride,
   const Box box,
   const int* __restrict__ g_NN_global,
   const int* __restrict__ g_NL_global,
@@ -314,7 +322,7 @@ static __global__ void find_force_eam_step1(
     float pe_local = 0.0f;
 
     for (int i1 = 0; i1 < NN; ++i1) {
-      int n2 = g_NL_global[n1 + static_cast<size_t>(N) * i1];
+      int n2 = g_NL_global[n1 + candidate_stride * i1];
       float x12 = g_x[n2] - x1;
       float y12 = g_y[n2] - y1;
       float z12 = g_z[n2] - z1;
@@ -354,13 +362,15 @@ static __global__ void find_force_eam_step1(
     if (rho > rhomax) {
       F_val += fp_local * (rho - rhomax);
     }
-    g_pe[n1] += pe_local + F_val;
+    if (n1 < num_owned)
+      g_pe[n1] += pe_local + F_val;
     d_F_rho_i[n1] = fp_local;
   }
 }
 
 static __global__ void find_force_eam_step2(
   const int N,
+  const size_t candidate_stride,
   const Box box,
   const int* __restrict__ g_NN,
   const int* __restrict__ g_NL,
@@ -396,7 +406,7 @@ static __global__ void find_force_eam_step2(
     float vxy = 0.0f, vxz = 0.0f, vyz = 0.0f;
 
     for (int i1 = 0; i1 < NN; ++i1) {
-      int n2 = g_NL[n1 + static_cast<size_t>(N) * i1];
+      int n2 = g_NL[n1 + candidate_stride * i1];
       float xij = g_x[n2] - x1;
       float yij = g_y[n2] - y1;
       float zij = g_z[n2] - z1;
@@ -460,38 +470,29 @@ static __global__ void find_force_eam_step2(
 }
 
 // Force evaluation wrapper
-void EAMAlloy::compute(
-  const int number_of_atoms,
-  Box& box,
-  const GPU_Vector<int>& type,
-  const GPU_Vector<double>& position_per_atom,
-  GPU_Vector<double>& potential_per_atom,
-  GPU_Vector<double>& force_per_atom,
-  GPU_Vector<double>& virial_per_atom,
-  const std::vector<Group>&,
-  const float)
+void EAMAlloy::compute_forces(
+  const Force_Domain& domain, const Candidate_List& candidates, const Force_Context&)
 {
-  int grid_size = (number_of_atoms - 1) / BLOCK_SIZE_FORCE + 1;
-
-  if (box.is_small_box(eam_data_.rc + NEIGHBOR_SKIN)) {
-    PRINT_INPUT_ERROR("Cannot use small box for EAM-alloy.");
+  const size_t stride = domain.position_stride;
+  const size_t owned = domain.num_owned;
+  const int grid1 = (domain.num_centers - 1) / BLOCK_SIZE_FORCE + 1;
+  const int grid2 = (domain.num_owned - 1) / BLOCK_SIZE_FORCE + 1;
+  if (eam_data_.d_F_rho_i_g.size() != static_cast<size_t>(domain.num_centers)) {
+    eam_data_.d_F_rho_i_g.resize_reuse(domain.num_centers);
   }
-  neighbor_manager_.update(number_of_atoms, box, position_per_atom);
-
-  const GPU_Vector<int>& NN = neighbor_manager_.get_candidate_NN();
-  const GPU_Vector<int>& NL = neighbor_manager_.get_candidate_NL();
 
   const float4* F_rho_coef = eam_data_.F_rho_g.data();
   const float4* rho_r_coef = eam_data_.rho_r_g.data();
   const float4* phi_r_coef = eam_data_.phi_r_g.data();
 
-  eam_data_.d_F_rho_i_g.fill(0.0f);
-  find_force_eam_step1<<<grid_size, BLOCK_SIZE_FORCE>>>(
-    number_of_atoms,
-    box,
-    NN.data(),
-    NL.data(),
-    type.data(),
+  find_force_eam_step1<<<grid1, BLOCK_SIZE_FORCE, 0, domain.stream>>>(
+    domain.num_centers,
+    domain.num_owned,
+    candidates.stride,
+    domain.box,
+    candidates.NN,
+    candidates.NL,
+    domain.type,
     eam_data_.nr,
     eam_data_.nrho,
     eam_data_.Nelements,
@@ -504,18 +505,19 @@ void EAMAlloy::compute(
     rho_r_coef,
     phi_r_coef,
     eam_data_.d_F_rho_i_g.data(),
-    position_per_atom.data(),
-    position_per_atom.data() + number_of_atoms,
-    position_per_atom.data() + number_of_atoms * 2,
-    potential_per_atom.data());
+    domain.position,
+    domain.position + stride,
+    domain.position + 2 * stride,
+    domain.potential);
   GPU_CHECK_KERNEL
 
-  find_force_eam_step2<<<grid_size, BLOCK_SIZE_FORCE>>>(
-    number_of_atoms,
-    box,
-    NN.data(),
-    NL.data(),
-    type.data(),
+  find_force_eam_step2<<<grid2, BLOCK_SIZE_FORCE, 0, domain.stream>>>(
+    domain.num_owned,
+    candidates.stride,
+    domain.box,
+    candidates.NN,
+    candidates.NL,
+    domain.type,
     eam_data_.nr,
     eam_data_.Nelements,
     eam_data_.rc,
@@ -524,12 +526,12 @@ void EAMAlloy::compute(
     rho_r_coef,
     phi_r_coef,
     eam_data_.d_F_rho_i_g.data(),
-    position_per_atom.data(),
-    position_per_atom.data() + number_of_atoms,
-    position_per_atom.data() + number_of_atoms * 2,
-    force_per_atom.data(),
-    force_per_atom.data() + number_of_atoms,
-    force_per_atom.data() + 2 * number_of_atoms,
-    virial_per_atom.data());
+    domain.position,
+    domain.position + stride,
+    domain.position + 2 * stride,
+    domain.force,
+    domain.force + owned,
+    domain.force + 2 * owned,
+    domain.virial);
   GPU_CHECK_KERNEL
 }

@@ -27,7 +27,6 @@ Major contributors:
   Zheyong Fan: Extended NEP descriptor support.
 ------------------------------------------------------------------------------*/
 
-#include "ilp_force_reduction.cuh"
 #include "ilp_nep.cuh"
 #include "utilities/common.cuh"
 #include "utilities/error.cuh"
@@ -57,7 +56,33 @@ static inline bool check_sublayer(const char* element)
          strcmp(element, "W") == 0 || strcmp(element, "Te") == 0;
 }
 
+static std::vector<std::string> ilp_nep_files(FILE* map, int& group_method)
+{
+  int n;
+  PRINT_SCANF_ERROR(fscanf(map, "%d", &group_method), 1, "Reading error for NEP group method.");
+  PRINT_SCANF_ERROR(fscanf(map, "%d", &n), 1, "Reading error for the number of NEP file.");
+  if (n <= 0)
+    PRINT_INPUT_ERROR("ILP-NEP requires at least one NEP file.");
+  std::vector<std::string> files;
+  for (int i = 0; i < n; ++i) {
+    char file[1024];
+    PRINT_SCANF_ERROR(fscanf(map, "%1023s", file), 1, "reading error for NEP filename");
+    files.emplace_back(file);
+  }
+  return files;
+}
+
+std::vector<std::string> ilp_nep_files(const char* filename)
+{
+  FILE* map = my_fopen(filename, "r");
+  int group_method;
+  auto files = ilp_nep_files(map, group_method);
+  fclose(map);
+  return files;
+}
+
 ILP_NEP::ILP_NEP(FILE* fid_ilp, FILE* fid_nep_map, int num_types, int num_atoms)
+  : Potential("ILP-NEP", false)
 {
   // read ILP elements
   printf("Use %d-element ILP potential with elements:\n", num_types);
@@ -72,14 +97,12 @@ ILP_NEP::ILP_NEP(FILE* fid_ilp, FILE* fid_nep_map, int num_types, int num_atoms)
     printf(" %s", atom_symbol);
     ilp_elements[n] = atom_symbol;
     ilp_data_.normal.tmd[n] = check_sublayer(atom_symbol);
-    if (ilp_data_.normal.tmd[n]) {
+    ilp_para_.sublayer[n] = ilp_data_.normal.tmd[n];
+    if (ilp_para_.sublayer[n]) {
       printf("(sublayer)");
     }
   }
   printf("\n");
-  // cp sublayer flags to gpu
-  sublayer_flag_gpu_.resize(MAX_TYPE_ILP_NEP);
-  sublayer_flag_gpu_.copy_from_host(ilp_data_.normal.tmd);
 
   // read ILP group method
   PRINT_SCANF_ERROR(
@@ -121,32 +144,19 @@ ILP_NEP::ILP_NEP(FILE* fid_ilp, FILE* fid_nep_map, int num_types, int num_atoms)
       ilp_para_.lambda[n][m] = alpha / beta;
       ilp_para_.delta2inv[n][m] = 1.0 / (delta * delta);
       ilp_para_.S[n][m] = S;
-      ilp_data_.normal.cutoff_sq[n][m] = rcut_ilp * rcut_ilp;
+      ilp_data_.set_cutoffs(n, m, rcut_ilp, rcut_global, rc);
       ilp_para_.rcut_global[n][m] = rcut_global;
       float meV = 1e-3 * S;
       ilp_para_.C[n][m] *= meV;
       ilp_para_.C_6[n][m] *= meV;
       ilp_para_.epsilon[n][m] *= meV;
-
-      if (rc < rcut_global)
-        rc = rcut_global;
     }
   }
 
-  // read NEP group method from nep map file
-  PRINT_SCANF_ERROR(
-    fscanf(fid_nep_map, "%d", &nep_group_method_), 1, "Reading error for NEP group method.");
+  const auto files = ilp_nep_files(fid_nep_map, nep_group_method_);
+  num_nep_ = static_cast<int>(files.size());
   printf("Use group method %d to identify molecule for NEP.\n", nep_group_method_);
-
-  // read the number of NEP file
-  PRINT_SCANF_ERROR(
-    fscanf(fid_nep_map, "%d", &num_nep_), 1, "Reading error for the number of NEP file.");
   printf("NEP file number: %d\n", num_nep_);
-
-  // init parameter vectors
-  if (num_nep_ <= 0) {
-    PRINT_INPUT_ERROR("ILP-NEP requires at least one NEP file.");
-  }
   parambs_.resize(num_nep_);
   annmbs_.resize(num_nep_);
   max_nep_rc_ = 0.0;
@@ -159,13 +169,9 @@ ILP_NEP::ILP_NEP(FILE* fid_ilp, FILE* fid_nep_map, int num_types, int num_atoms)
   std::vector<std::vector<float>> all_ann_para({}); // save paras
   for (int i = 0; i < num_nep_; ++i) {
     printf("\nReading NEP %d.\n", i);
-    char nep_file[100];
-    int count = fscanf(fid_nep_map, "%s", nep_file);
-    PRINT_SCANF_ERROR(count, 1, "reading error for NEP filename");
-
-    std::ifstream input(nep_file);
+    std::ifstream input(files[i]);
     if (!input.is_open()) {
-      const std::string error = "Cannot open potential file " + std::string(nep_file) + ".";
+      const std::string error = "Cannot open potential file " + files[i] + ".";
       PRINT_INPUT_ERROR(error.c_str());
     }
     NEP_Model_File model;
@@ -229,6 +235,7 @@ ILP_NEP::ILP_NEP(FILE* fid_ilp, FILE* fid_nep_map, int num_types, int num_atoms)
     max_MN_angular_ = std::max(max_MN_angular_, parambs_[i].MN_angular);
 
     parambs_[i].n_max_radial = model.n_max_radial;
+    parambs_[i].smooth_cutoff = model.smooth_cutoff;
     parambs_[i].n_max_angular = model.n_max_angular;
     max_n_max_angular_ = std::max(max_n_max_angular_, parambs_[i].n_max_angular);
     printf("    n_max_radial = %d.\n", parambs_[i].n_max_radial);
@@ -283,12 +290,6 @@ ILP_NEP::ILP_NEP(FILE* fid_ilp, FILE* fid_nep_map, int num_types, int num_atoms)
     }
   }
 
-  // check ilp rc and nep rc, make sure ilp's larger than nep's
-  if (max_nep_rc_ > rc) {
-    printf("ERROR: Please make sure cutoff of ILP is larger than it of NEP.\n");
-    exit(1);
-  }
-
   // read nep map to identify the nep for each group
   int num_nep_group = 0;
   PRINT_SCANF_ERROR(
@@ -330,30 +331,11 @@ ILP_NEP::ILP_NEP(FILE* fid_ilp, FILE* fid_nep_map, int num_types, int num_atoms)
   type_map_.copy_from_host(type_map_cpu_.data());
 
   // initialize ilp neighbor lists and some temp vectors
-  const int capacity =
-    std::max({max_MN_radial_, max_MN_angular_, max_dim_, (max_n_max_angular_ + 1) * NUM_OF_ABC});
-  if (static_cast<size_t>(num_atoms) * capacity > std::numeric_limits<int>::max()) {
-    PRINT_INPUT_ERROR("ILP-NEP neighbor arrays exceed the integer index range.");
-  }
-  ilp_data_.initialize(num_atoms, MAX_ILP_NEIGHBOR_TMD, rc);
+  resize_workspace(num_atoms);
 
   // init constant cutoff coeff
   float h_tap_coeff[8] = {1.0f, 0.0f, 0.0f, 0.0f, -35.0f, 84.0f, -70.0f, 20.0f};
   CHECK(gpuMemcpyToSymbol(Tap_coeff, h_tap_coeff, 8 * sizeof(float)));
-
-  // initialize nep neighbor lists
-  neighbor_error_.resize(1, {});
-  nep_data_.f12x.resize(num_atoms * max_MN_angular_);
-  nep_data_.f12y.resize(num_atoms * max_MN_angular_);
-  nep_data_.f12z.resize(num_atoms * max_MN_angular_);
-  nep_data_.NN_radial.resize(num_atoms);
-  nep_data_.NL_radial.resize(num_atoms * max_MN_radial_);
-  nep_data_.NN_angular.resize(num_atoms);
-  nep_data_.NL_angular.resize(num_atoms * max_MN_angular_);
-  nep_data_.Fp.resize(num_atoms * max_dim_);
-  nep_data_.sum_fxyz.resize(num_atoms * (max_n_max_angular_ + 1) * NUM_OF_ABC);
-  nep_data_.cpu_NN_radial.resize(num_atoms);
-  nep_data_.cpu_NN_angular.resize(num_atoms);
 
   energy_reference_.resize(reference.size());
   energy_reference_.copy_from_host(reference.data());
@@ -408,6 +390,7 @@ ILP_NEP::ILP_NEP(FILE* fid_ilp, FILE* fid_nep_map, int num_types, int num_atoms)
     memcpy(para_buf_w + HAS_Q_123, &(parambs_[i].has_q_123), SIZEOF_INT);
     memcpy(para_buf_w + HAS_Q_233, &(parambs_[i].has_q_233), SIZEOF_INT);
     memcpy(para_buf_w + HAS_Q_134, &(parambs_[i].has_q_134), SIZEOF_INT);
+    memcpy(para_buf_w + SMOOTH_CUTOFF, &(parambs_[i].smooth_cutoff), SIZEOF_INT);
     para_buf_w += H_PAR_OFFSET;
   }
 
@@ -506,6 +489,26 @@ ILP_NEP::ILP_NEP(FILE* fid_ilp, FILE* fid_nep_map, int num_types, int num_atoms)
 
 ILP_NEP::~ILP_NEP() = default;
 
+void ILP_NEP::resize_workspace(int num_atoms)
+{
+  const int capacity =
+    std::max({max_MN_radial_, max_MN_angular_, max_dim_, (max_n_max_angular_ + 1) * NUM_OF_ABC});
+  if (static_cast<size_t>(num_atoms) * capacity > std::numeric_limits<int>::max()) {
+    PRINT_INPUT_ERROR("ILP-NEP neighbor arrays exceed the integer index range.");
+  }
+  ilp_data_.initialize(num_atoms, MAX_ILP_NEIGHBOR_TMD, rc, max_nep_rc_);
+
+  nep_data_.f12x.resize_reuse(num_atoms * max_MN_angular_);
+  nep_data_.f12y.resize_reuse(num_atoms * max_MN_angular_);
+  nep_data_.f12z.resize_reuse(num_atoms * max_MN_angular_);
+  nep_data_.NN_radial.resize_reuse(num_atoms);
+  nep_data_.NL_radial.resize_reuse(num_atoms * max_MN_radial_);
+  nep_data_.NN_angular.resize_reuse(num_atoms);
+  nep_data_.NL_angular.resize_reuse(num_atoms * max_MN_angular_);
+  nep_data_.Fp.resize_reuse(num_atoms * max_dim_);
+  nep_data_.sum_fxyz.resize_reuse(num_atoms * (max_n_max_angular_ + 1) * NUM_OF_ABC);
+}
+
 static __device__ __forceinline__ float calc_Tap(const float r_ij, const float Rcutinv)
 {
   float Tap, r;
@@ -540,94 +543,6 @@ static __device__ __forceinline__ float calc_dTap(const float r_ij, const float 
   }
 
   return dTap;
-}
-
-static __global__ void filter_ilp_nep_neighbors(
-  const int* nep_map,
-  const int* type_map,
-  const int* group_label_nep,
-  void* h_parambs,
-  const Box box,
-  const int N,
-  const int* __restrict__ type,
-  const int* __restrict__ candidate_NN,
-  const int* __restrict__ candidate_NL,
-  int* NN,
-  int* NL,
-  int* NN_nep_radial,
-  int* NL_nep_radial,
-  int* NN_nep_angular,
-  int* NL_nep_angular,
-  const int* group_label_ilp,
-  const double* __restrict__ x,
-  const double* __restrict__ y,
-  const double* __restrict__ z,
-  const float ilp_cutoff_square,
-  const int ilp_capacity,
-  int total_types,
-  ILP_NEP_Status* status)
-{
-  const int n1 = blockIdx.x * blockDim.x + threadIdx.x;
-  if (n1 < N) {
-    int nep_id = nep_map[group_label_nep[n1]];
-    const int* mapping = type_map + total_types * nep_id;
-    if (mapping[type[n1]] < 0) {
-      atomicExch(&status->invalid_type, 1);
-    }
-    float* paramb = (float*)h_parambs + nep_id * H_PAR_OFFSET;
-    const int* paramb_int = (const int*)paramb;
-    const int radial_capacity = paramb_int[MNR];
-    const int angular_capacity = paramb_int[MNA];
-    float rc_radial = paramb[RCR];
-    float rc_angular = paramb[RCA];
-    float rc_radial_sq = rc_radial * rc_radial;
-    float rc_angular_sq = rc_angular * rc_angular;
-    const double x1 = x[n1];
-    const double y1 = y[n1];
-    const double z1 = z[n1];
-    int ilp_count_diff = 0; // ilp neighbor in different layer to calc energy
-    int nep_count_radial = 0;
-    int nep_count_angular = 0;
-    for (int k = 0; k < candidate_NN[n1]; ++k) {
-      const int n2 = candidate_NL[static_cast<size_t>(k) * N + n1];
-      double x12 = x[n2] - x1;
-      double y12 = y[n2] - y1;
-      double z12 = z[n2] - z1;
-      apply_mic(box, x12, y12, z12);
-      float d2 = (float)x12 * (float)x12 + (float)y12 * (float)y12 + (float)z12 * (float)z12;
-      if (!(d2 <= ilp_cutoff_square)) {
-        continue;
-      }
-      if (group_label_ilp[n1] != group_label_ilp[n2]) {
-        if (ilp_count_diff < ilp_capacity) {
-          NL[ilp_count_diff * N + n1] = n2;
-        }
-        ++ilp_count_diff;
-      } else if (d2 < rc_radial_sq) {
-        if (group_label_nep != group_label_ilp && nep_map[group_label_nep[n2]] != nep_id) {
-          atomicExch(&status->invalid_type, 1);
-        }
-        if (nep_count_radial < radial_capacity) {
-          NL_nep_radial[nep_count_radial * N + n1] = n2;
-        }
-        ++nep_count_radial;
-        if (d2 < rc_angular_sq) {
-          if (nep_count_angular < angular_capacity) {
-            NL_nep_angular[nep_count_angular * N + n1] = n2;
-          }
-          ++nep_count_angular;
-        }
-      }
-    }
-    status->nep.check_counts(
-      n1, nep_count_radial, nep_count_angular, radial_capacity, angular_capacity);
-    if (ilp_count_diff > ilp_capacity) {
-      atomicMax(&status->ilp.inter, ilp_count_diff);
-    }
-    NN[n1] = ilp_count_diff <= ilp_capacity ? ilp_count_diff : 0;
-    NN_nep_radial[n1] = nep_count_radial <= radial_capacity ? nep_count_radial : 0;
-    NN_nep_angular[n1] = nep_count_angular <= angular_capacity ? nep_count_angular : 0;
-  }
 }
 
 // modulo func to change atom index
@@ -1205,12 +1120,12 @@ static __device__ void calc_vdW(
 static __global__ void gpu_find_force(
   ILP_Para ilp_para,
   const int number_of_particles,
+  const int num_owned,
   const Box box,
   const int* g_neighbor_number,
   const int* g_neighbor_list,
   int* g_ilp_neighbor_number,
   int* g_ilp_neighbor_list,
-  const int* group_label,
   const int* g_type,
   const double* __restrict__ g_x,
   const double* __restrict__ g_y,
@@ -1225,8 +1140,7 @@ static __global__ void gpu_find_force(
   float* g_f12z,
   float* g_f12x_ilp_neigh,
   float* g_f12y_ilp_neigh,
-  float* g_f12z_ilp_neigh,
-  bool* sublayer_flag)
+  float* g_f12z_ilp_neigh)
 {
   int n1 = blockIdx.x * blockDim.x + threadIdx.x; // particle index
   float s_fx = 0.0f;                              // force_x
@@ -1277,7 +1191,11 @@ static __global__ void gpu_find_force(
 
     int ilp_neighbor_number = g_ilp_neighbor_number[n1];
     for (int i1 = 0; i1 < ilp_neighbor_number; ++i1) {
-      int n2_ilp = g_ilp_neighbor_list[n1 + number_of_particles * i1];
+      const int index = n1 + number_of_particles * i1;
+      const int n2_ilp = g_ilp_neighbor_list[index];
+      g_f12x_ilp_neigh[index] = 0.0f;
+      g_f12y_ilp_neigh[index] = 0.0f;
+      g_f12z_ilp_neigh[index] = 0.0f;
       x12d = g_x[n2_ilp] - x1;
       y12d = g_y[n2_ilp] - y1;
       z12d = g_z[n2_ilp] - z1;
@@ -1288,7 +1206,7 @@ static __global__ void gpu_find_force(
       ++cont;
     }
 
-    if (sublayer_flag[type1]) {
+    if (ilp_para.sublayer[type1]) {
       calc_normal_tmd(vet, cont, normal, dnormdri, dnormal);
     } else {
       calc_normal_cbn(vet, cont, normal, dnormdri, dnormal);
@@ -1316,6 +1234,9 @@ static __global__ void gpu_find_force(
       Rcut = ilp_para.rcut_global[type1][type2];
 
       if (r >= Rcut) {
+        g_f12x[index] = 0.0f;
+        g_f12y[index] = 0.0f;
+        g_f12z[index] = 0.0f;
         continue;
       }
 
@@ -1446,6 +1367,9 @@ static __global__ void gpu_find_force(
       s_pe += Tap * Vilp;
     }
 
+    if (n1 >= num_owned) {
+      return;
+    }
     g_fx[n1] += s_fx;
     g_fy[n1] += s_fy;
     g_fz[n1] += s_fz;
@@ -1453,15 +1377,15 @@ static __global__ void gpu_find_force(
     // xx xy xz    0 3 4
     // yx yy yz    6 1 5
     // zx zy zz    7 8 2
-    g_virial[n1 + 0 * number_of_particles] += s_sxx;
-    g_virial[n1 + 1 * number_of_particles] += s_syy;
-    g_virial[n1 + 2 * number_of_particles] += s_szz;
-    g_virial[n1 + 3 * number_of_particles] += s_sxy;
-    g_virial[n1 + 4 * number_of_particles] += s_sxz;
-    g_virial[n1 + 5 * number_of_particles] += s_syz;
-    g_virial[n1 + 6 * number_of_particles] += s_syx;
-    g_virial[n1 + 7 * number_of_particles] += s_szx;
-    g_virial[n1 + 8 * number_of_particles] += s_szy;
+    g_virial[n1 + 0 * num_owned] += s_sxx;
+    g_virial[n1 + 1 * num_owned] += s_syy;
+    g_virial[n1 + 2 * num_owned] += s_szz;
+    g_virial[n1 + 3 * num_owned] += s_sxy;
+    g_virial[n1 + 4 * num_owned] += s_sxz;
+    g_virial[n1 + 5 * num_owned] += s_syz;
+    g_virial[n1 + 6 * num_owned] += s_syx;
+    g_virial[n1 + 7 * num_owned] += s_szx;
+    g_virial[n1 + 8 * num_owned] += s_szy;
 
     g_potential[n1] += s_pe;
   }
@@ -1476,6 +1400,7 @@ static __global__ void find_descriptor(
   void* h_annmbs,
   const int total_types,
   const int N,
+  const int num_owned,
   const Box box,
   const int* g_NN,
   const int* g_NL,
@@ -1488,7 +1413,6 @@ static __global__ void find_descriptor(
   double* g_pe,
   const double* energy_reference,
   float* g_Fp,
-  double* g_virial,
   float* g_sum_fxyz)
 {
   int n1 = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1518,7 +1442,7 @@ static __global__ void find_descriptor(
       int t2 = type_map[g_type[n2] + type_offset];
       float rc = paramb[RCR];
       float rcinv = 1.0f / rc;
-      find_fc(rc, rcinv, d12, fc12);
+      find_fc(rc, rcinv, d12, fc12, paramb_int[SMOOTH_CUTOFF]);
       float fn12[MAX_NUM_N];
 
       find_fn(paramb_int[BSR], rcinv, d12, fc12, fn12);
@@ -1548,7 +1472,7 @@ static __global__ void find_descriptor(
         int t2 = type_map[g_type[n2] + type_offset];
         float rc = paramb[RCA];
         float rcinv = 1.0f / rc;
-        find_fc(rc, rcinv, d12, fc12);
+        find_fc(rc, rcinv, d12, fc12, paramb_int[SMOOTH_CUTOFF]);
         float fn12[MAX_NUM_N];
         find_fn(paramb_int[BSA], rcinv, d12, fc12, fn12);
         float gn12 = 0.0f;
@@ -1597,7 +1521,9 @@ static __global__ void find_descriptor(
       q,
       F,
       Fp);
-    g_pe[n1] += double(F) + energy_reference[g_type[n1] + type_offset];
+    if (n1 < num_owned) {
+      g_pe[n1] += double(F) + energy_reference[g_type[n1] + type_offset];
+    }
 
     for (int d = 0; d < ann_dim; ++d) {
       g_Fp[d * N + n1] = Fp[d] * q_scaler[d];
@@ -1620,6 +1546,7 @@ static __global__ void find_force_radial(
   void* h_annmbs,
   const int total_types,
   const int N,
+  const int centers,
   const Box box,
   const int* g_NN,
   const int* g_NL,
@@ -1658,7 +1585,7 @@ static __global__ void find_force_radial(
     double y1 = g_y[n1];
     double z1 = g_z[n1];
     for (int i1 = 0; i1 < g_NN[n1]; ++i1) {
-      int n2 = g_NL[n1 + N * i1];
+      int n2 = g_NL[n1 + centers * i1];
       int t2 = type_map[g_type[n2] + type_offset];
       double x12double = g_x[n2] - x1;
       double y12double = g_y[n2] - y1;
@@ -1673,7 +1600,7 @@ static __global__ void find_force_radial(
 
       float rc = paramb[RCR];
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb_int[SMOOTH_CUTOFF]);
       float fn12[MAX_NUM_N];
       float fnp12[MAX_NUM_N];
       find_fn_and_fnp(paramb_int[BSR], rcinv, d12, fc12, fcp12, fn12, fnp12);
@@ -1688,8 +1615,8 @@ static __global__ void find_force_radial(
           gnp12 += fnp12[k] * c[c_index_12];
           gnp21 += fnp12[k] * c[c_index_21];
         }
-        float tmp12 = g_Fp[n1 + n * N] * gnp12 * d12inv;
-        float tmp21 = g_Fp[n2 + n * N] * gnp21 * d12inv;
+        float tmp12 = g_Fp[n1 + n * centers] * gnp12 * d12inv;
+        float tmp21 = g_Fp[n2 + n * centers] * gnp21 * d12inv;
         for (int d = 0; d < 3; ++d) {
           f12[d] += tmp12 * r12[d];
           f21[d] -= tmp21 * r12[d];
@@ -1741,6 +1668,7 @@ static __global__ void find_partial_force_angular(
   void* h_annmbs,
   const int total_types,
   const int N,
+  const int num_owned,
   const Box box,
   const int* g_NN_angular,
   const int* g_NL_angular,
@@ -1779,6 +1707,8 @@ static __global__ void find_partial_force_angular(
     for (int i1 = 0; i1 < g_NN_angular[n1]; ++i1) {
       int index = i1 * N + n1;
       int n2 = g_NL_angular[n1 + N * i1];
+      if (n1 >= num_owned && n2 >= num_owned)
+        continue;
       double x12double = g_x[n2] - x1;
       double y12double = g_y[n2] - y1;
       double z12double = g_z[n2] - z1;
@@ -1790,7 +1720,7 @@ static __global__ void find_partial_force_angular(
       int t2 = type_map[g_type[n2] + type_offset];
       float rc = paramb[RCA];
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb_int[SMOOTH_CUTOFF]);
 
       float fn12[MAX_NUM_N];
       float fnp12[MAX_NUM_N];
@@ -1838,6 +1768,7 @@ static __global__ void find_partial_force_angular(
 
 static __global__ void gpu_find_force_many_body_nep(
   const int number_of_particles,
+  const int centers,
   const Box box,
   const int* g_neighbor_number,
   const int* g_neighbor_list,
@@ -1873,7 +1804,7 @@ static __global__ void gpu_find_force_many_body_nep(
     double z1 = g_z[n1];
 
     for (int i1 = 0; i1 < neighbor_number; ++i1) {
-      int index = i1 * number_of_particles + n1;
+      int index = i1 * centers + n1;
       int n2 = g_neighbor_list[index];
       int neighbor_number_2 = g_neighbor_number[n2];
 
@@ -1890,12 +1821,12 @@ static __global__ void gpu_find_force_many_body_nep(
       float f12z = g_f12z[index];
       int offset = 0;
       for (int k = 0; k < neighbor_number_2; ++k) {
-        if (n1 == g_neighbor_list[n2 + number_of_particles * k]) {
+        if (n1 == g_neighbor_list[n2 + centers * k]) {
           offset = k;
           break;
         }
       }
-      index = offset * number_of_particles + n2;
+      index = offset * centers + n2;
       float f21x = g_f12x[index];
       float f21y = g_f12y[index];
       float f21z = g_f12z[index];
@@ -1936,94 +1867,21 @@ static __global__ void gpu_find_force_many_body_nep(
   }
 }
 
-#define BLOCK_SIZE_FORCE_NEP 64
-void find_properties_many_body_nep(
-  const int number_of_atoms,
-  Box& box,
-  const int* NN,
-  const int* NL,
-  const float* f12x,
-  const float* f12y,
-  const float* f12z,
-  const GPU_Vector<double>& position_per_atom,
-  GPU_Vector<double>& force_per_atom,
-  GPU_Vector<double>& virial_per_atom)
+void ILP_NEP::compute_forces(
+  const Force_Domain& domain, const Candidate_List& candidates, const Force_Context& context)
 {
-  int grid_size = (number_of_atoms - 1) / BLOCK_SIZE_FORCE_NEP + 1;
-
-  gpu_find_force_many_body_nep<<<grid_size, BLOCK_SIZE_FORCE_NEP>>>(
-    number_of_atoms,
-    box,
-    NN,
-    NL,
-    f12x,
-    f12y,
-    f12z,
-    position_per_atom.data(),
-    position_per_atom.data() + number_of_atoms,
-    position_per_atom.data() + number_of_atoms * 2,
-    force_per_atom.data(),
-    force_per_atom.data() + number_of_atoms,
-    force_per_atom.data() + 2 * number_of_atoms,
-    virial_per_atom.data());
-  GPU_CHECK_KERNEL
-}
-
-static __global__ void init_f12(
-  const int N,
-  float* g_f12x_ilp,
-  float* g_f12y_ilp,
-  float* g_f12z_ilp,
-  float* g_f12x_ilp_neigh,
-  float* g_f12y_ilp_neigh,
-  float* g_f12z_ilp_neigh,
-  const int* NN)
-{
-  int n1 = blockIdx.x * blockDim.x + threadIdx.x;
-  if (n1 < N) {
-#pragma unroll
-    for (int i = 0; i < MAX_ILP_NEIGHBOR_TMD; ++i) {
-      g_f12x_ilp_neigh[n1 + N * i] = 0.0f;
-      g_f12y_ilp_neigh[n1 + N * i] = 0.0f;
-      g_f12z_ilp_neigh[n1 + N * i] = 0.0f;
-    }
-
-    for (int i = 0; i < NN[n1]; ++i) {
-      g_f12x_ilp[n1 + N * i] = 0.0f;
-      g_f12y_ilp[n1 + N * i] = 0.0f;
-      g_f12z_ilp[n1 + N * i] = 0.0f;
-    }
+  const auto& group = context.group;
+  if (static_cast<size_t>(domain.num_centers) != ilp_data_.NN.size()) {
+    resize_workspace(domain.num_centers);
   }
-}
-
-// nep part of compute func
-
-// #define CHECK_NEIGHBOR 1
-#define BLOCK_SIZE_ILP 128
-void ILP_NEP::compute(
-  const int number_of_atoms,
-  Box& box,
-  const GPU_Vector<int>& type,
-  const GPU_Vector<double>& position_per_atom,
-  GPU_Vector<double>& potential_per_atom,
-  GPU_Vector<double>& force_per_atom,
-  GPU_Vector<double>& virial_per_atom,
-  const std::vector<Group>& group,
-  const float)
-{
-  if (static_cast<size_t>(number_of_atoms) != ilp_data_.NN.size()) {
-    PRINT_INPUT_ERROR("ILP atom count changed after initialization.");
-  }
-  if (box.is_small_box(rc)) {
-    PRINT_INPUT_ERROR("Cannot use small box for ILP-NEP.");
-  }
-
-  int grid_size = (number_of_atoms - 1) / BLOCK_SIZE_ILP + 1;
 
   if (
     static_cast<size_t>(ilp_group_method_) >= group.size() ||
     static_cast<size_t>(ilp_sub_group_method_) >= group.size() ||
     static_cast<size_t>(nep_group_method_) >= group.size() ||
+    group[ilp_group_method_].label.size() < static_cast<size_t>(domain.num_local) ||
+    group[ilp_sub_group_method_].label.size() < static_cast<size_t>(domain.num_local) ||
+    group[nep_group_method_].label.size() < static_cast<size_t>(domain.num_local) ||
     static_cast<size_t>(group[nep_group_method_].number) > nep_map_.size()) {
     PRINT_INPUT_ERROR("Invalid ILP-NEP group method or incomplete NEP group map.");
   }
@@ -2035,156 +1893,32 @@ void ILP_NEP::compute(
   int* g_type_map = type_map_.data();
   const int total_types = type_map_cpu_.size() / num_nep_;
 
-  ilp_data_.manager.update(number_of_atoms, box, position_per_atom);
-  const double* x = position_per_atom.data();
-  const double* y = x + number_of_atoms;
-  const double* z = y + number_of_atoms;
-  for (int pass = 0; pass < 2; ++pass) {
-    auto* status = neighbor_error_.data();
-    filter_ilp_nep_neighbors<<<grid_size, BLOCK_SIZE_ILP>>>(
-      g_nep_map,
-      g_type_map,
-      group_label_nep,
-      h_parambs_,
-      box,
-      number_of_atoms,
-      type.data(),
-      ilp_data_.manager.get_candidate_NN().data(),
-      ilp_data_.manager.get_candidate_NL().data(),
-      ilp_data_.NN.data(),
-      ilp_data_.NL.data(),
-      nep_data_.NN_radial.data(),
-      nep_data_.NL_radial.data(),
-      nep_data_.NN_angular.data(),
-      nep_data_.NL_angular.data(),
-      group_label_ilp,
-      x,
-      y,
-      z,
-      float(rc) * float(rc),
-      ilp_data_.NL.size() / number_of_atoms,
-      total_types,
-      status);
-    GPU_CHECK_KERNEL
-    ilp_data_.find_normal_neighbors(
-      box,
-      type,
-      position_per_atom,
-      group_sublabel_ilp,
-      nep_data_.NN_radial.data(),
-      nep_data_.NL_radial.data(),
-      &status->ilp);
-    ilp_data_.build_reverse(nep_data_.NN_angular.data(), nep_data_.NL_angular.data(), &status->ilp);
-    ILP_NEP_Status result;
-    neighbor_error_.copy_to_host(&result);
-    result.nep.check();
-    if (result.invalid_type) {
-      report_neighbor_error(
-        "ILP-NEP requires a consistent NEP model and element map within each layer.");
-    }
-    result.ilp.check();
-    if (!result.ilp.inter) {
-      break;
-    }
-    if (pass) {
-      report_neighbor_error("Failed to grow the ILP interlayer neighbor list.");
-    }
-    ilp_data_.grow(result.ilp.inter);
-    neighbor_error_.fill({});
-  }
+  update_neighbors(
+    domain, candidates, {group_label_ilp, group_sublabel_ilp, context.global_id}, group_label_nep);
+  const double* x = domain.position;
+  const double* y = x + domain.position_stride;
+  const double* z = y + domain.position_stride;
 
-  const int* NN = ilp_data_.NN.data();
-  const int* NL = ilp_data_.NL.data();
-  int* reduce_NL = ilp_data_.reduce_NL.data();
-  int* ilp_NL = ilp_data_.ilp_NL.data();
-  int* ilp_NN = ilp_data_.ilp_NN.data();
-
-  double* g_fx = force_per_atom.data();
-  double* g_fy = force_per_atom.data() + number_of_atoms;
-  double* g_fz = force_per_atom.data() + number_of_atoms * 2;
-  double* g_virial = virial_per_atom.data();
-  double* g_potential = potential_per_atom.data();
-  float* g_f12x = ilp_data_.f12x.data();
-  float* g_f12y = ilp_data_.f12y.data();
-  float* g_f12z = ilp_data_.f12z.data();
-  float* g_f12x_ilp_neigh = ilp_data_.f12x_ilp_neigh.data();
-  float* g_f12y_ilp_neigh = ilp_data_.f12y_ilp_neigh.data();
-  float* g_f12z_ilp_neigh = ilp_data_.f12z_ilp_neigh.data();
-
-  // initialize partial force
-  init_f12<<<grid_size, BLOCK_SIZE_ILP>>>(
-    number_of_atoms,
-    g_f12x,
-    g_f12y,
-    g_f12z,
-    g_f12x_ilp_neigh,
-    g_f12y_ilp_neigh,
-    g_f12z_ilp_neigh,
-    NN);
-  GPU_CHECK_KERNEL
-
-  gpu_find_force<<<grid_size, BLOCK_SIZE_ILP>>>(
-    ilp_para_,
-    number_of_atoms,
-    box,
-    NN,
-    NL,
-    ilp_NN,
-    ilp_NL,
-    group_label_ilp,
-    type.data(),
-    x,
-    y,
-    z,
-    g_fx,
-    g_fy,
-    g_fz,
-    g_virial,
-    g_potential,
-    g_f12x,
-    g_f12y,
-    g_f12z,
-    g_f12x_ilp_neigh,
-    g_f12y_ilp_neigh,
-    g_f12z_ilp_neigh,
-    sublayer_flag_gpu_.data());
-  GPU_CHECK_KERNEL
-
-  reduce_force_many_body<<<grid_size, BLOCK_SIZE_ILP>>>(
-    number_of_atoms,
-    box,
-    NN,
-    NL,
-    reduce_NL,
-    ilp_NN,
-    ilp_NL,
-    ilp_data_.ilp_reverse.data(),
-    x,
-    y,
-    z,
-    g_fx,
-    g_fy,
-    g_fz,
-    g_virial,
-    g_f12x,
-    g_f12y,
-    g_f12z,
-    g_f12x_ilp_neigh,
-    g_f12y_ilp_neigh,
-    g_f12z_ilp_neigh);
-  GPU_CHECK_KERNEL
+  double* g_fx = domain.force;
+  double* g_fy = g_fx + domain.num_owned;
+  double* g_fz = g_fy + domain.num_owned;
+  ilp_data_.compute_interlayer(domain, ilp_para_);
 
   // compute NEP
   const int BLOCK_SIZE_NEP = 64;
-  const int grid_size_nep = (number_of_atoms - 1) / BLOCK_SIZE_NEP + 1;
+  const int grid_size_nep = (domain.num_centers - 1) / BLOCK_SIZE_NEP + 1;
+  const int owned_grid_size_nep = (domain.num_owned - 1) / BLOCK_SIZE_NEP + 1;
 
-  static int num_calls_n = 0;
-  if (num_calls_n++ % 1000 == 0) {
+  if (
+    !context.global_id && !domain.stream && domain.num_owned == domain.num_local &&
+    neighbor_calls_++ % 1000 == 0) {
+    nep_data_.cpu_NN_radial.resize(domain.num_centers);
+    nep_data_.cpu_NN_angular.resize(domain.num_centers);
     nep_data_.NN_radial.copy_to_host(nep_data_.cpu_NN_radial.data());
     nep_data_.NN_angular.copy_to_host(nep_data_.cpu_NN_angular.data());
     int radial_actual = 0;
     int angular_actual = 0;
-    for (int n = 0; n < number_of_atoms; ++n) {
+    for (int n = 0; n < domain.num_owned; ++n) {
       if (radial_actual < nep_data_.cpu_NN_radial[n]) {
         radial_actual = nep_data_.cpu_NN_radial[n];
       }
@@ -2193,74 +1927,76 @@ void ILP_NEP::compute(
       }
     }
     std::ofstream output_file("neighbor.out", std::ios_base::app);
-    output_file << "Neighbor info at step " << num_calls_n - 1 << ": "
+    output_file << "Neighbor info at step " << neighbor_calls_ - 1 << ": "
                 << "radial(max=" << max_MN_radial_ << ",actual=" << radial_actual
                 << "), angular(max=" << max_MN_angular_ << ",actual=" << angular_actual << ")."
                 << std::endl;
     output_file.close();
   }
 
-  find_descriptor<<<grid_size_nep, BLOCK_SIZE_NEP>>>(
+  find_descriptor<<<grid_size_nep, BLOCK_SIZE_NEP, 0, domain.stream>>>(
     g_nep_map,
     g_type_map,
     group_label_nep,
     h_parambs_,
     h_annmbs_,
     total_types,
-    number_of_atoms,
-    box,
+    domain.num_centers,
+    domain.num_owned,
+    domain.box,
     nep_data_.NN_radial.data(),
     nep_data_.NL_radial.data(),
     nep_data_.NN_angular.data(),
     nep_data_.NL_angular.data(),
-    type.data(),
-    position_per_atom.data(),
-    position_per_atom.data() + number_of_atoms,
-    position_per_atom.data() + number_of_atoms * 2,
-    potential_per_atom.data(),
+    domain.type,
+    x,
+    y,
+    z,
+    domain.potential,
     energy_reference_.data(),
     nep_data_.Fp.data(),
-    virial_per_atom.data(),
     nep_data_.sum_fxyz.data());
   GPU_CHECK_KERNEL
 
-  find_force_radial<<<grid_size_nep, BLOCK_SIZE_NEP>>>(
+  find_force_radial<<<owned_grid_size_nep, BLOCK_SIZE_NEP, 0, domain.stream>>>(
     g_nep_map,
     g_type_map,
     group_label_nep,
     h_parambs_,
     h_annmbs_,
     total_types,
-    number_of_atoms,
-    box,
+    domain.num_owned,
+    domain.num_centers,
+    domain.box,
     nep_data_.NN_radial.data(),
     nep_data_.NL_radial.data(),
-    type.data(),
-    position_per_atom.data(),
-    position_per_atom.data() + number_of_atoms,
-    position_per_atom.data() + number_of_atoms * 2,
+    domain.type,
+    x,
+    y,
+    z,
     nep_data_.Fp.data(),
-    force_per_atom.data(),
-    force_per_atom.data() + number_of_atoms,
-    force_per_atom.data() + number_of_atoms * 2,
-    virial_per_atom.data());
+    g_fx,
+    g_fy,
+    g_fz,
+    domain.virial);
   GPU_CHECK_KERNEL
 
-  find_partial_force_angular<<<grid_size_nep, BLOCK_SIZE_NEP>>>(
+  find_partial_force_angular<<<grid_size_nep, BLOCK_SIZE_NEP, 0, domain.stream>>>(
     g_nep_map,
     g_type_map,
     group_label_nep,
     h_parambs_,
     h_annmbs_,
     total_types,
-    number_of_atoms,
-    box,
+    domain.num_centers,
+    domain.num_owned,
+    domain.box,
     nep_data_.NN_angular.data(),
     nep_data_.NL_angular.data(),
-    type.data(),
-    position_per_atom.data(),
-    position_per_atom.data() + number_of_atoms,
-    position_per_atom.data() + number_of_atoms * 2,
+    domain.type,
+    x,
+    y,
+    z,
     nep_data_.Fp.data(),
     nep_data_.sum_fxyz.data(),
     nep_data_.f12x.data(),
@@ -2268,16 +2004,21 @@ void ILP_NEP::compute(
     nep_data_.f12z.data());
   GPU_CHECK_KERNEL
 
-  find_properties_many_body_nep(
-    number_of_atoms,
-    box,
+  gpu_find_force_many_body_nep<<<owned_grid_size_nep, BLOCK_SIZE_NEP, 0, domain.stream>>>(
+    domain.num_owned,
+    domain.num_centers,
+    domain.box,
     nep_data_.NN_angular.data(),
     nep_data_.NL_angular.data(),
     nep_data_.f12x.data(),
     nep_data_.f12y.data(),
     nep_data_.f12z.data(),
-    position_per_atom,
-    force_per_atom,
-    virial_per_atom);
+    x,
+    y,
+    z,
+    g_fx,
+    g_fy,
+    g_fz,
+    domain.virial);
   GPU_CHECK_KERNEL
 }

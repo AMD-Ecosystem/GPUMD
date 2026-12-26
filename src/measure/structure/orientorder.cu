@@ -29,6 +29,7 @@ Major contributors:
 
 #include "force/neighbor.cuh"
 #include "measure/parse_utilities.cuh"
+#include "measure/sample.cuh"
 #include "model/atom.cuh"
 #include "model/box.cuh"
 #include "model/group.cuh"
@@ -332,6 +333,8 @@ static __global__ void compute_ql_step1(
     const double y1 = y[i];
     const double z1 = z[i];
 
+    if (NN[i] < nnn)
+      return;
     const int i_neigh = nnn > 0 ? nnn : NN[i];
 
     for (int jj = 0; jj < i_neigh; jj++) {
@@ -483,28 +486,26 @@ static __global__ void compute_ql_average(
 
   if (i < N) {
 
+    if (NN[i] < nnn)
+      return;
     const int i_neigh = nnn > 0 ? nnn : NN[i];
     const double i_neigh_inv = 1.0 / (i_neigh + 1);
-
-    for (int jj = 0; jj < i_neigh; jj++) {
-      const int j = NL[i + jj * N];
-      for (int il = 0; il < ndegrees; il++) {
-        const int l = llist[il];
-        for (int m = 0; m < 2 * l + 1; m++) {
-          const int index1 = i * (ndegrees * nz) + il * nz + m;
-          const int index2 = j * (ndegrees * nz) + il * nz + m;
-          qlm_r[index1] += aqlm_r[index2];
-          qlm_i[index1] += aqlm_i[index2];
-        }
-      }
-    }
 
     for (int il = 0; il < ndegrees; il++) {
       const int l = llist[il];
       for (int m = 0; m < 2 * l + 1; m++) {
-        const int index = i * (ndegrees * nz) + il * nz + m;
-        qlm_r[index] *= i_neigh_inv;
-        qlm_i[index] *= i_neigh_inv;
+        const int offset = il * nz + m;
+        const int index = i * (ndegrees * nz) + offset;
+        double real = aqlm_r[index];
+        double imag = aqlm_i[index];
+        for (int jj = 0; jj < i_neigh; jj++) {
+          const int j = NL[i + jj * N];
+          const int neighbor = j * (ndegrees * nz) + offset;
+          real += aqlm_r[neighbor];
+          imag += aqlm_i[neighbor];
+        }
+        qlm_r[index] = real * i_neigh_inv;
+        qlm_i[index] = imag * i_neigh_inv;
       }
     }
   }
@@ -572,26 +573,13 @@ OrientOrder::OrientOrder(const std::vector<std::string>& tokens)
 void OrientOrder::pre_run(
   const int, const double, Integrate&, std::vector<Group>&, Atom& atom, Box&, Force&)
 {
+  sample_structure(num_interval_, average_ ? 2 * rc_ : rc_);
   if (!compute_) {
     return;
   }
 
   num_atoms_ = atom.number_of_atoms;
   lmax_ = *std::max_element(llist_.begin(), llist_.end());
-  llist_gpu_.resize(ndegrees_, 0);
-
-  CHECK(gpuMemcpy(
-    llist_gpu_.data(), llist_.data(), sizeof(int) * llist_.size(), gpuMemcpyHostToDevice));
-  CHECK(gpuDeviceSynchronize()); // needed for pre-Pascal GPU
-
-  qlm_r_gpu_.resize(num_atoms_ * ndegrees_ * (2 * lmax_ + 1), 0.0);
-  qlm_i_gpu_.resize(num_atoms_ * ndegrees_ * (2 * lmax_ + 1), 0.0);
-
-  if (average_) {
-    aqlm_r_gpu_.resize(num_atoms_ * ndegrees_ * (2 * lmax_ + 1));
-    aqlm_i_gpu_.resize(num_atoms_ * ndegrees_ * (2 * lmax_ + 1));
-  }
-
   ncol_ = ndegrees_;
   if (wl_) {
     ncol_ += ndegrees_;
@@ -601,29 +589,119 @@ void OrientOrder::pre_run(
   }
 
   if (wl_ | wlhat_) {
-    int idxcg_count = _get_idx(llist_);
-    cglist_.resize(idxcg_count, 0.0);
-    cglist_gpu_.resize(idxcg_count, 0.0);
+    cglist_.resize(_get_idx(llist_), 0.0);
     _init_clebsch_gordan(cglist_, llist_);
-    CHECK(gpuMemcpy(
-      cglist_gpu_.data(), cglist_.data(), sizeof(double) * cglist_.size(), gpuMemcpyHostToDevice));
-    CHECK(gpuDeviceSynchronize()); // needed for pre-Pascal GPU
   }
-
-  qnarray_gpu_.resize(num_atoms_ * ncol_, 0.0);
-  qnarray_.resize(num_atoms_ * ncol_, 0.0);
-
-  cell_count_.resize(num_atoms_);
-  cell_count_sum_.resize(num_atoms_);
-  cell_contents_.resize(num_atoms_);
-  NN_.resize(num_atoms_);
-  NL_.resize(num_atoms_ * 200); // 200 is the maximum number of neighbors
-  if (mode_ == "nnn") {
-    NLD_.resize(num_atoms_ * 200);
-  }
+  qnarray_.resize(static_cast<size_t>(num_atoms_) * ncol_, 0.0);
+  work_.resize(local_count());
+  if (!distributed())
+    sample_->prepare_cells(num_atoms_);
 
   fid_ = fopen("orientorder.out", "a");
 };
+
+void OrientOrder::initialize_buffers(Workspace& work, size_t n)
+{
+  if (!work.llist.size()) {
+    work.llist.resize(ndegrees_);
+    work.llist.copy_from_host(llist_.data());
+    if (wl_ || wlhat_) {
+      work.cglist.resize(cglist_.size());
+      work.cglist.copy_from_host(cglist_.data());
+    }
+  }
+  if (work.NN.size() == n)
+    return;
+  const size_t count = n * ndegrees_ * (2 * lmax_ + 1);
+  work.qlm_r.resize_reuse(count);
+  work.qlm_i.resize_reuse(count);
+  if (average_) {
+    work.aqlm_r.resize_reuse(count);
+    work.aqlm_i.resize_reuse(count);
+  }
+  work.qnarray.resize_reuse(n * ncol_);
+  work.NN.resize_reuse(n);
+  work.NL.resize_reuse(n * 200);
+  if (mode_ == "nnn")
+    work.NLD.resize_reuse(n * 200);
+}
+
+void OrientOrder::compute_order(Workspace& work, Box& box, const Structure_Data& data)
+{
+  const auto& position = data.position;
+  const int n = data.type.size();
+  initialize_buffers(work, n);
+  const int BLOCK_SIZE = 64;
+  int grid_size = (n - 1) / BLOCK_SIZE + 1;
+  data.cells.neighbors(n, rc_, box, position, work.NN, work.NL);
+  work.qlm_r.fill(0.0);
+  work.qlm_i.fill(0.0);
+  work.qnarray.fill(0.0);
+
+  if (mode_ == "nnn") {
+    sort_neighbors<<<grid_size, BLOCK_SIZE>>>(
+      n,
+      box,
+      work.NN.data(),
+      work.NL.data(),
+      position.data(),
+      position.data() + n,
+      position.data() + 2 * n,
+      work.NLD.data(),
+      nnn_);
+    GPU_CHECK_KERNEL
+  }
+
+  compute_ql_step1<<<grid_size, BLOCK_SIZE>>>(
+    n,
+    box,
+    nnn_,
+    work.NN.data(),
+    work.NL.data(),
+    position.data(),
+    position.data() + n,
+    position.data() + 2 * n,
+    work.llist.data(),
+    ndegrees_,
+    lmax_,
+    work.qlm_r.data(),
+    work.qlm_i.data());
+  GPU_CHECK_KERNEL
+
+  if (average_) {
+    compute_ql_average<<<grid_size, BLOCK_SIZE>>>(
+      n,
+      work.NN.data(),
+      work.NL.data(),
+      work.llist.data(),
+      ndegrees_,
+      lmax_,
+      work.aqlm_r.data(),
+      work.aqlm_i.data(),
+      work.qlm_r.data(),
+      work.qlm_i.data(),
+      nnn_);
+    GPU_CHECK_KERNEL
+  }
+
+  compute_ql_step2<<<grid_size, BLOCK_SIZE>>>(
+    n,
+    work.NN.data(),
+    work.llist.data(),
+    ndegrees_,
+    lmax_,
+    ncol_,
+    work.qnarray.data(),
+    average_ ? work.aqlm_r.data() : work.qlm_r.data(),
+    average_ ? work.aqlm_i.data() : work.qlm_i.data(),
+    work.cglist.data(),
+    wl_,
+    wlhat_,
+    nnn_);
+  GPU_CHECK_KERNEL
+
+  data.collect_rows(work.qnarray, qnarray_, ncol_);
+}
 
 void OrientOrder::end_of_step(
   const int,
@@ -641,103 +719,16 @@ void OrientOrder::end_of_step(
     return;
   }
 
-  if ((step + 1) % num_interval_ != 0) {
-    return;
-  }
-
   if (box.is_small_box(rc_)) {
     PRINT_INPUT_ERROR("Cannot use small box for compute_orientorder.");
   }
 
-  const int BLOCK_SIZE = 64;
-  int grid_size = (num_atoms_ - 1) / BLOCK_SIZE + 1;
-  find_neighbor(
-    num_atoms_,
-    rc_,
-    box,
-    atom.position_per_atom,
-    cell_scan_,
-    cell_count_,
-    cell_count_sum_,
-    cell_contents_,
-    NN_,
-    NL_);
-
-  if (mode_ == "nnn") {
-    sort_neighbors<<<grid_size, BLOCK_SIZE>>>(
-      num_atoms_,
-      box,
-      NN_.data(),
-      NL_.data(),
-      atom.position_per_atom.data(),
-      atom.position_per_atom.data() + num_atoms_,
-      atom.position_per_atom.data() + 2 * num_atoms_,
-      NLD_.data(),
-      nnn_);
-    GPU_CHECK_KERNEL
-  }
-
-  compute_ql_step1<<<grid_size, BLOCK_SIZE>>>(
-    num_atoms_,
-    box,
-    nnn_,
-    NN_.data(),
-    NL_.data(),
-    atom.position_per_atom.data(),
-    atom.position_per_atom.data() + num_atoms_,
-    atom.position_per_atom.data() + 2 * num_atoms_,
-    llist_gpu_.data(),
-    ndegrees_,
-    lmax_,
-    qlm_r_gpu_.data(),
-    qlm_i_gpu_.data());
-  GPU_CHECK_KERNEL
-
-  if (average_) {
-    aqlm_r_gpu_.copy_from_device(qlm_r_gpu_.data());
-    CHECK(gpuDeviceSynchronize());
-    aqlm_i_gpu_.copy_from_device(qlm_i_gpu_.data());
-    CHECK(gpuDeviceSynchronize());
-    compute_ql_average<<<grid_size, BLOCK_SIZE>>>(
-      num_atoms_,
-      NN_.data(),
-      NL_.data(),
-      llist_gpu_.data(),
-      ndegrees_,
-      lmax_,
-      qlm_r_gpu_.data(),
-      qlm_i_gpu_.data(),
-      aqlm_r_gpu_.data(),
-      aqlm_i_gpu_.data(),
-      nnn_);
-    GPU_CHECK_KERNEL
-  }
-
-  compute_ql_step2<<<grid_size, BLOCK_SIZE>>>(
-    num_atoms_,
-    NN_.data(),
-    llist_gpu_.data(),
-    ndegrees_,
-    lmax_,
-    ncol_,
-    qnarray_gpu_.data(),
-    qlm_r_gpu_.data(),
-    qlm_i_gpu_.data(),
-    cglist_gpu_.data(),
-    wl_,
-    wlhat_,
-    nnn_);
-  GPU_CHECK_KERNEL
-
-  CHECK(gpuMemcpy(
-    qnarray_.data(), qnarray_gpu_.data(), sizeof(double) * qnarray_.size(), gpuMemcpyDeviceToHost));
-  CHECK(gpuDeviceSynchronize()); // needed for pre-Pascal GPU
-
-  qlm_r_gpu_.fill(0.0);
-  qlm_i_gpu_.fill(0.0);
-  qnarray_gpu_.fill(0.0);
-  if (mode_ == "nnn") {
-    NLD_.fill(0.0);
+  for (auto local_atoms : get_local_atoms(atom)) {
+    if (!local_atoms.atom.number_of_atoms)
+      continue;
+    auto data = sample_->structure_data(atom, box, local_atoms.index, Structure_Data::Indexed);
+    auto& work = work_[local_atoms.index];
+    compute_order(work, box, data);
   }
 
   fprintf(fid_, "step = %d\n", step + 1);

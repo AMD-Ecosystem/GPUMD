@@ -72,6 +72,7 @@ static __device__ void gpu_bin_reduce(
   int tid,
   int bid,
   int number_of_batches,
+  const int* __restrict__ bin_modes,
   const float* __restrict__ jm,
   float* bin_out)
 {
@@ -89,11 +90,12 @@ static __device__ void gpu_bin_reduce(
   for (int batch = 0; batch < number_of_batches; ++batch) {
     int n = tid + batch * BIN_BLOCK;
     if (n < bin_size) {
-      s_data_xin[tid] += jm[n + shift];
-      s_data_xout[tid] += jm[n + shift + num_modes];
-      s_data_yin[tid] += jm[n + shift + 2 * num_modes];
-      s_data_yout[tid] += jm[n + shift + 3 * num_modes];
-      s_data_z[tid] += jm[n + shift + 4 * num_modes];
+      const int mode = bin_modes ? bin_modes[n + shift] : n + shift;
+      s_data_xin[tid] += jm[mode];
+      s_data_xout[tid] += jm[mode + num_modes];
+      s_data_yin[tid] += jm[mode + 2 * num_modes];
+      s_data_yout[tid] += jm[mode + 3 * num_modes];
+      s_data_z[tid] += jm[mode + 4 * num_modes];
     }
   }
 
@@ -122,6 +124,7 @@ static __global__ void gpu_bin_modes(
   int num_modes,
   const int* __restrict__ bin_count,
   const int* __restrict__ bin_sum,
+  const int* __restrict__ bin_modes,
   int num_bins,
   const float* __restrict__ jm,
   float* bin_out)
@@ -132,12 +135,13 @@ static __global__ void gpu_bin_modes(
   int shift = bin_sum[bid];
   int number_of_batches = (bin_size - 1) / BIN_BLOCK + 1;
 
-  gpu_bin_reduce(num_modes, bin_size, shift, num_bins, tid, bid, number_of_batches, jm, bin_out);
+  gpu_bin_reduce(
+    num_modes, bin_size, shift, num_bins, tid, bid, number_of_batches, bin_modes, jm, bin_out);
 }
 
 static __global__ void elemwise_mass_scale(
   int num_participating,
-  int N1,
+  const int* __restrict__ participating_atoms,
   const float* __restrict__ g_sqrtmass,
   const double* __restrict__ g_vx,
   const double* __restrict__ g_vy,
@@ -147,8 +151,8 @@ static __global__ void elemwise_mass_scale(
   float* mvz)
 {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
-  int nglobal = i + N1;
   if (i < num_participating) {
+    const int nglobal = participating_atoms ? participating_atoms[i] : i;
     float sqrtmass = g_sqrtmass[i];
     float vx, vy, vz;
     vx = __double2float_rn(g_vx[nglobal]);
@@ -162,14 +166,14 @@ static __global__ void elemwise_mass_scale(
 
 static __global__ void gpu_set_mass_terms(
   int num_participating,
-  int N1,
+  const int* __restrict__ participating_atoms,
   const double* __restrict__ g_mass,
   float* sqrtmass,
   float* rsqrtmass)
 {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
-  int nglobal = i + N1;
   if (i < num_participating) {
+    const int nglobal = participating_atoms ? participating_atoms[i] : i;
     float mass = __double2float_rn(g_mass[nglobal]);
     sqrtmass[i] = sqrt(mass);
     rsqrtmass[i] = rsqrt(mass);
@@ -178,7 +182,7 @@ static __global__ void gpu_set_mass_terms(
 
 static __global__ void prepare_sm(
   int num_participating,
-  int N1,
+  const int* __restrict__ participating_atoms,
   const double* __restrict__ sxx,
   const double* __restrict__ sxy,
   const double* __restrict__ sxz,
@@ -194,8 +198,8 @@ static __global__ void prepare_sm(
   float* smz)
 {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
-  int nglobal = i + N1;
   if (i < num_participating) {
+    const int nglobal = participating_atoms ? participating_atoms[i] : i;
     float invmass = rsqrtmass[i];
     // x's
     smx[i] = __double2float_rn(sxx[nglobal]) * invmass;
@@ -244,29 +248,49 @@ static __global__ void gpu_update_jm(
   }
 }
 
-void MODAL_ANALYSIS::compute_heat(
-  const GPU_Vector<double>& velocity_per_atom, const GPU_Vector<double>& virial_per_atom)
+void MODAL_ANALYSIS::Projection::prepare(
+  int num_modes, const int* ids, const GPU_Vector<double>& mass)
+{
+  for (int d = 0; d < 3; ++d) {
+    weighted_velocity[d].resize(count);
+    scaled_virial[d].resize(static_cast<size_t>(count) * 3);
+    projected_virial[d].resize(static_cast<size_t>(num_modes) * 3);
+  }
+  modal_velocity.resize(num_modes);
+  sqrtmass.resize(count);
+  rsqrtmass.resize(count);
+  gpu_set_mass_terms<<<(count - 1) / BLOCK_SIZE + 1, BLOCK_SIZE>>>(
+    count, ids, mass.data(), sqrtmass.data(), rsqrtmass.data());
+  GPU_CHECK_KERNEL
+  CHECK_BLAS(gpublasCreate(&handle));
+}
+
+void MODAL_ANALYSIS::Projection::project(
+  int num_modes,
+  const int* ids,
+  const GPU_Vector<double>& velocity_per_atom,
+  const GPU_Vector<double>& virial_per_atom)
 {
   const int number_of_atoms = velocity_per_atom.size() / 3;
 
-  int grid_size = (num_participating_ - 1) / BLOCK_SIZE + 1;
+  const int grid_size = (count - 1) / BLOCK_SIZE + 1;
   // precalculate velocity*sqrt(mass)
   elemwise_mass_scale<<<grid_size, BLOCK_SIZE>>>(
-    num_participating_,
-    N1_,
+    count,
+    ids,
     sqrtmass.data(),
     velocity_per_atom.data(),
     velocity_per_atom.data() + number_of_atoms,
     velocity_per_atom.data() + 2 * number_of_atoms,
-    mvx_.data(),
-    mvy_.data(),
-    mvz_.data());
+    weighted_velocity[0].data(),
+    weighted_velocity[1].data(),
+    weighted_velocity[2].data());
   GPU_CHECK_KERNEL
 
   // Scale stress tensor by inv(sqrt(mass))
   prepare_sm<<<grid_size, BLOCK_SIZE>>>(
-    num_participating_,
-    N1_,
+    count,
+    ids,
     virial_per_atom.data(),
     virial_per_atom.data() + number_of_atoms * 3,
     virial_per_atom.data() + number_of_atoms * 4,
@@ -277,163 +301,93 @@ void MODAL_ANALYSIS::compute_heat(
     virial_per_atom.data() + number_of_atoms * 8,
     virial_per_atom.data() + number_of_atoms * 2,
     rsqrtmass.data(),
-    smx_.data(),
-    smy_.data(),
-    smz_.data());
+    scaled_virial[0].data(),
+    scaled_virial[1].data(),
+    scaled_virial[2].data());
   GPU_CHECK_KERNEL
 
-  const float alpha = 1.0;
-  const float beta = 0.0;
-  int stride = 1;
+  const float one = 1.0f;
+  const float zero = 0.0f;
+  for (int d = 0; d < 3; ++d) {
+    CHECK_BLAS(gpublasSgemv(
+      handle,
+      GPUBLAS_OP_N,
+      num_modes,
+      count,
+      &one,
+      eigenvectors[d].data(),
+      num_modes,
+      weighted_velocity[d].data(),
+      1,
+      d == 0 ? &zero : &one,
+      modal_velocity.data(),
+      1));
+  }
+  for (int d = 0; d < 3; ++d) {
+    CHECK_BLAS(gpublasSgemm(
+      handle,
+      GPUBLAS_OP_N,
+      GPUBLAS_OP_N,
+      num_modes,
+      3,
+      count,
+      &one,
+      eigenvectors[d].data(),
+      num_modes,
+      scaled_virial[d].data(),
+      count,
+      &zero,
+      projected_virial[d].data(),
+      num_modes));
+  }
+}
 
-  // Calculate modal velocities
-  gpublasSgemv(
-    ma_handle_,
-    GPUBLAS_OP_N,
-    num_modes,
-    num_participating_,
-    &alpha,
-    eigx.data(),
-    num_modes,
-    mvx_.data(),
-    stride,
-    &beta,
-    xdot.data(),
-    stride);
-  gpublasSgemv(
-    ma_handle_,
-    GPUBLAS_OP_N,
-    num_modes,
-    num_participating_,
-    &alpha,
-    eigy.data(),
-    num_modes,
-    mvy_.data(),
-    stride,
-    &alpha,
-    xdot.data(),
-    stride);
-  gpublasSgemv(
-    ma_handle_,
-    GPUBLAS_OP_N,
-    num_modes,
-    num_participating_,
-    &alpha,
-    eigz.data(),
-    num_modes,
-    mvz_.data(),
-    stride,
-    &alpha,
-    xdot.data(),
-    stride);
+void MODAL_ANALYSIS::compute_heat(
+  const GPU_Vector<double>& velocity_per_atom, const GPU_Vector<double>& virial_per_atom)
+{
+  projection_.project(num_modes, participating_atoms_.data(), velocity_per_atom, virial_per_atom);
+  auto& current = projection_.projected_virial;
+  for (int d = 0; d < 3; ++d) {
+    CHECK_BLAS(gpublasSdgmm(
+      projection_.handle,
+      GPUBLAS_SIDE_LEFT,
+      num_modes,
+      3,
+      current[d].data(),
+      num_modes,
+      projection_.modal_velocity.data(),
+      1,
+      current[d].data(),
+      num_modes));
+  }
 
-  // Calculate intermediate value
-  // (i.e. heat current without modal velocities)
-  gpublasSgemm(
-    ma_handle_,
-    GPUBLAS_OP_N,
-    GPUBLAS_OP_N,
-    num_modes,
-    3,
-    num_participating_,
-    &alpha,
-    eigx.data(),
-    num_modes,
-    smx_.data(),
-    num_participating_,
-    &beta,
-    jmx.data(),
-    num_modes);
-  gpublasSgemm(
-    ma_handle_,
-    GPUBLAS_OP_N,
-    GPUBLAS_OP_N,
-    num_modes,
-    3,
-    num_participating_,
-    &alpha,
-    eigy.data(),
-    num_modes,
-    smy_.data(),
-    num_participating_,
-    &beta,
-    jmy.data(),
-    num_modes);
-  gpublasSgemm(
-    ma_handle_,
-    GPUBLAS_OP_N,
-    GPUBLAS_OP_N,
-    num_modes,
-    3,
-    num_participating_,
-    &alpha,
-    eigz.data(),
-    num_modes,
-    smz_.data(),
-    num_participating_,
-    &beta,
-    jmz.data(),
-    num_modes);
-
-  // calculate modal heat current
-  gpublasSdgmm(
-    ma_handle_,
-    GPUBLAS_SIDE_LEFT,
-    num_modes,
-    3,
-    jmx.data(),
-    num_modes,
-    xdot.data(),
-    stride,
-    jmx.data(),
-    num_modes);
-  gpublasSdgmm(
-    ma_handle_,
-    GPUBLAS_SIDE_LEFT,
-    num_modes,
-    3,
-    jmy.data(),
-    num_modes,
-    xdot.data(),
-    stride,
-    jmy.data(),
-    num_modes);
-  gpublasSdgmm(
-    ma_handle_,
-    GPUBLAS_SIDE_LEFT,
-    num_modes,
-    3,
-    jmz.data(),
-    num_modes,
-    xdot.data(),
-    stride,
-    jmz.data(),
-    num_modes);
-
-  // Prepare modal heat current for jxi, jxo, jyi, jyo, jz format
-  grid_size = (num_modes - 1) / BLOCK_SIZE + 1;
+  const int grid_size = (num_modes - 1) / BLOCK_SIZE + 1;
   if (method == GKMA_METHOD) {
-    gpu_update_jm<SET>
-      <<<grid_size, BLOCK_SIZE>>>(num_modes, jmx.data(), jmy.data(), jmz.data(), jm.data());
+    gpu_update_jm<SET><<<grid_size, BLOCK_SIZE>>>(
+      num_modes, current[0].data(), current[1].data(), current[2].data(), jm.data());
   } else if (method == HNEMA_METHOD) {
-    gpu_update_jm<ACCUMULATE>
-      <<<grid_size, BLOCK_SIZE>>>(num_modes, jmx.data(), jmy.data(), jmz.data(), jm.data());
+    gpu_update_jm<ACCUMULATE><<<grid_size, BLOCK_SIZE>>>(
+      num_modes, current[0].data(), current[1].data(), current[2].data(), jm.data());
   }
   GPU_CHECK_KERNEL
 }
 
-void MODAL_ANALYSIS::setN(const std::vector<int>& cpu_type_size)
+void MODAL_ANALYSIS::set_participating_atoms(const Atom& atom)
 {
-  N1_ = 0;
-  N2_ = 0;
-  for (int n = 0; n < atom_begin; ++n) {
-    N1_ += cpu_type_size[n];
-  }
-  for (int n = 0; n <= atom_end; ++n) {
-    N2_ += cpu_type_size[n];
+  if (atom_begin == 0 && atom_end + 1 == static_cast<int>(atom.cpu_type_size.size())) {
+    projection_.count = atom.number_of_atoms;
+    return;
   }
 
-  num_participating_ = N2_ - N1_;
+  std::vector<int> indices;
+  for (int i = 0; i < atom.number_of_atoms; ++i) {
+    if (atom.cpu_type[i] >= atom_begin && atom.cpu_type[i] <= atom_end) {
+      indices.push_back(i);
+    }
+  }
+  projection_.count = indices.size();
+  participating_atoms_.resize(projection_.count);
+  participating_atoms_.copy_from_host(indices.data());
 }
 
 // Transpose a block of mode-major file data into the column-major BLAS layout.
@@ -473,7 +427,7 @@ static __global__ void gpu_store_eigenvectors(
 
 void MODAL_ANALYSIS::read_eigenvectors(std::ifstream& eigfile)
 {
-  const size_t values_per_mode = static_cast<size_t>(num_participating_) * 3;
+  const size_t values_per_mode = static_cast<size_t>(projection_.count) * 3;
   const size_t bytes_per_mode = values_per_mode * sizeof(float);
   if (
     static_cast<size_t>(first_mode) >
@@ -501,16 +455,16 @@ void MODAL_ANALYSIS::read_eigenvectors(std::ifstream& eigfile)
     }
     gpu_modes.copy_from_host(cpu_modes.data(), values);
     const dim3 threads(32, 8);
-    const dim3 blocks((num_participating_ - 1) / 32 + 1, (count - 1) / 32 + 1, 3);
+    const dim3 blocks((projection_.count - 1) / 32 + 1, (count - 1) / 32 + 1, 3);
     gpu_store_eigenvectors<<<blocks, threads>>>(
-      num_participating_,
+      projection_.count,
       num_modes,
       begin,
       count,
       gpu_modes.data(),
-      eigx.data(),
-      eigy.data(),
-      eigz.data());
+      projection_.eigenvectors[0].data(),
+      projection_.eigenvectors[1].data(),
+      projection_.eigenvectors[2].data());
     GPU_CHECK_KERNEL
     begin += count;
   }
@@ -519,26 +473,35 @@ void MODAL_ANALYSIS::read_eigenvectors(std::ifstream& eigfile)
 void MODAL_ANALYSIS::pre_run(
   const int, const double, Integrate&, std::vector<Group>&, Atom& atom, Box&, Force&)
 {
+  if (method == HNEMA_METHOD)
+    apply_every_step(sample_interval);
+  else
+    sample_every(sample_interval);
   if (!compute)
     return;
   num_modes = last_mode - first_mode + 1;
-  samples_per_output_ = output_interval / sample_interval;
-  setN(atom.cpu_type_size);
+  set_participating_atoms(atom);
 
   if (method == GKMA_METHOD) {
+    samples_per_output_ = 1;
     strcpy(output_file_position, "heatmode.out");
   } else if (method == HNEMA_METHOD) {
+    samples_per_output_ = output_interval / sample_interval;
     strcpy(output_file_position, "kappamode.out");
-    force_sum_.resize(3);
+    force_sum_.initialize_feedback(get_local_atoms(atom), 3);
   }
 
-  if (num_participating_ <= 0) {
+  if (projection_.count <= 0) {
     PRINT_INPUT_ERROR("Modal analysis requires at least one participating atom.");
   }
-  const size_t eig_size = static_cast<size_t>(num_participating_) * num_modes;
-  eigx.resize(eig_size);
-  eigy.resize(eig_size);
-  eigz.resize(eig_size);
+  const int max_count = std::numeric_limits<int>::max() / NUM_OF_HEAT_COMPONENTS;
+  if (last_mode > 3LL * projection_.count || num_modes > max_count) {
+    PRINT_INPUT_ERROR("Invalid mode range for the participating atoms.");
+  }
+  const size_t eig_size = static_cast<size_t>(projection_.count) * num_modes;
+  for (auto& axis : projection_.eigenvectors) {
+    axis.resize(eig_size);
+  }
 
   // initialize eigenvector data structures
   strcpy(eig_file_position, "eigenvector.in");
@@ -550,28 +513,35 @@ void MODAL_ANALYSIS::pre_run(
 
   // Setup binning
   std::vector<int> cpu_bin_count;
+  std::vector<int> mode_bin;
   if (f_flag) {
-    std::vector<double> f(num_modes);
+    mode_bin.resize(num_modes);
     eigfile.seekg((first_mode - 1) * sizeof(float));
-    float om2;
-    for (int i = 0; i < num_modes; i++) {
+    int first_bin = std::numeric_limits<int>::max();
+    int last_bin = 0;
+    for (int i = 0; i < num_modes; ++i) {
+      float om2;
       if (!eigfile.read(reinterpret_cast<char*>(&om2), sizeof(float))) {
         PRINT_INPUT_ERROR("Cannot read frequencies from eigenvector.in.");
       }
-      f[i] = copysign(sqrt(std::abs(om2)) / (2.0 * PI), om2);
+      const double frequency = sqrt(std::abs(om2)) / (2.0 * PI);
+      const double bin = floor(frequency / f_bin_size);
+      if (!std::isfinite(bin) || bin > std::numeric_limits<int>::max()) {
+        PRINT_INPUT_ERROR("Invalid frequency bin for modal analysis.");
+      }
+      mode_bin[i] = static_cast<int>(bin);
+      first_bin = std::min(first_bin, mode_bin[i]);
+      last_bin = std::max(last_bin, mode_bin[i]);
     }
-    double fmax, fmin; // freq are in ascending order in file
-    int shift;
-    const double epsilon = 1.e-6;
-    fmax = (floor(std::abs(f[num_modes - 1]) / f_bin_size) + 1) * f_bin_size;
-    fmin = floor(std::abs(f[0]) / f_bin_size) * f_bin_size;
-    shift = floor(std::abs(fmin) / f_bin_size + epsilon);
-    num_bins_ = floor((fmax - fmin) / f_bin_size + epsilon);
-
+    if (last_bin - first_bin >= max_count) {
+      PRINT_INPUT_ERROR("Too many frequency bins for modal analysis.");
+    }
+    num_bins_ = last_bin - first_bin + 1;
     cpu_bin_count.resize(num_bins_, 0);
-    for (int i = 0; i < num_modes; i++)
-      cpu_bin_count[int(std::abs(f[i] / f_bin_size)) - shift]++;
-
+    for (int& bin : mode_bin) {
+      bin -= first_bin;
+      ++cpu_bin_count[bin];
+    }
   } else {
     num_bins_ = (int)ceil((double)num_modes / (double)bin_size);
     cpu_bin_count.assign(num_bins_, bin_size);
@@ -587,44 +557,25 @@ void MODAL_ANALYSIS::pre_run(
   bin_sum.resize(num_bins_);
   bin_count.copy_from_host(cpu_bin_count.data());
   bin_sum.copy_from_host(cpu_bin_sum.data());
+  if (!std::is_sorted(mode_bin.begin(), mode_bin.end())) {
+    std::vector<int> cpu_bin_modes(num_modes);
+    for (int i = 0; i < num_modes; ++i) {
+      cpu_bin_modes[cpu_bin_sum[mode_bin[i]]++] = i;
+    }
+    bin_modes_.resize(num_modes);
+    bin_modes_.copy_from_host(cpu_bin_modes.data());
+  }
 
   read_eigenvectors(eigfile);
   eigfile.close();
 
-  // Allocate intermediate vector
-  mvx_.resize(num_participating_);
-  mvy_.resize(num_participating_);
-  mvz_.resize(num_participating_);
-
-  // Allocate modal velocities
-  xdot.resize(num_modes);
-
-  // Allocate modal measured quantities
-  size_t jmxyz_size = num_modes * 3;
-  jmx.resize(jmxyz_size);
-  jmy.resize(jmxyz_size);
-  jmz.resize(jmxyz_size);
-
+  projection_.prepare(num_modes, participating_atoms_.data(), atom.mass);
   num_heat_stored_ = num_modes * NUM_OF_HEAT_COMPONENTS;
   jm.resize(num_heat_stored_, 0.0f);
 
   size_t bin_out_size = num_bins_ * NUM_OF_HEAT_COMPONENTS;
   bin_out.resize(bin_out_size);
   cpu_bin_out_.resize(bin_out_size);
-
-  size_t sm_size = num_participating_ * 3;
-  smx_.resize(sm_size);
-  smy_.resize(sm_size);
-  smz_.resize(sm_size);
-
-  // prepare masses
-  sqrtmass.resize(num_participating_);
-  rsqrtmass.resize(num_participating_);
-  gpu_set_mass_terms<<<(num_participating_ - 1) / BLOCK_SIZE + 1, BLOCK_SIZE>>>(
-    num_participating_, N1_, atom.mass.data(), sqrtmass.data(), rsqrtmass.data());
-  GPU_CHECK_KERNEL
-
-  gpublasCreate(&ma_handle_);
 }
 
 void MODAL_ANALYSIS::post_force(
@@ -633,14 +584,7 @@ void MODAL_ANALYSIS::post_force(
   if (!compute || method != HNEMA_METHOD)
     return;
 
-  apply_hnemd_force(
-    atom.number_of_atoms,
-    fe_x_,
-    fe_y_,
-    fe_z_,
-    atom.virial_per_atom,
-    atom.force_per_atom,
-    force_sum_);
+  apply_hnemd_force(get_local_atoms(atom), fe_x_, fe_y_, fe_z_, force_sum_);
 }
 
 void MODAL_ANALYSIS::end_of_step(
@@ -656,8 +600,6 @@ void MODAL_ANALYSIS::end_of_step(
 {
   if (!compute)
     return;
-  if (!((step + 1) % sample_interval == 0))
-    return;
 
   compute_heat(atom.velocity_per_atom, atom.virial_per_atom);
 
@@ -665,7 +607,13 @@ void MODAL_ANALYSIS::end_of_step(
     return;
 
   gpu_bin_modes<<<num_bins_, BIN_BLOCK>>>(
-    num_modes, bin_count.data(), bin_sum.data(), num_bins_, jm.data(), bin_out.data());
+    num_modes,
+    bin_count.data(),
+    bin_sum.data(),
+    bin_modes_.data(),
+    num_bins_,
+    jm.data(),
+    bin_out.data());
   GPU_CHECK_KERNEL
 
   if (method == HNEMA_METHOD) {
@@ -705,7 +653,7 @@ void MODAL_ANALYSIS::post_run(const int, const double, Integrate&, Atom&, Box&)
 {
   if (!compute)
     return;
-  gpublasDestroy(ma_handle_);
+  CHECK_BLAS(gpublasDestroy(projection_.handle));
   compute = 0;
   method = NO_METHOD;
 }
@@ -746,6 +694,7 @@ void MODAL_ANALYSIS::parse_compute_gkma(
     PRINT_INPUT_ERROR("A parameter for GKMA should be an integer.\n");
   }
 
+  output_interval = sample_interval;
   if (tokens[4] == "bin_size") {
     f_flag = 0;
     if (!is_valid_int(tokens[5], &bin_size)) {
@@ -859,7 +808,7 @@ void MODAL_ANALYSIS::parse_compute_hnema(
     PRINT_INPUT_ERROR("fe_z for HNEMD should be a real number.\n");
   }
   printf("    fe_z = %g /A\n", fe_z_);
-  fe_ = sqrt(fe_x_ * fe_x_ + fe_y_ * fe_y_ + fe_z_ * fe_z_);
+  fe_ = get_hnemd_field_magnitude(fe_x_, fe_y_, fe_z_);
 
   if (tokens[8] == "bin_size") {
     f_flag = 0;

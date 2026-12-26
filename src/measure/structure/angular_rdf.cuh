@@ -18,7 +18,7 @@
 #include "model/atom.cuh"
 #include "model/box.cuh"
 #include "model/group.cuh"
-#include "utilities/gpu_scan.cuh"
+#include "model/spatial.cuh"
 #include "utilities/gpu_vector.cuh"
 #include <string>
 #include <vector>
@@ -75,6 +75,14 @@ public:
   void parse(const std::vector<std::string>& tokens, Box& box, const int number_of_types);
 
 private:
+  void accumulate(
+    Box& box,
+    Structure_Cells& cells,
+    const GPU_Vector<double>& position,
+    const GPU_Vector<int>& type,
+    int num_centers,
+    const int* centers,
+    GPU_Vector<double>& histogram);
   int num_atoms_;
   int rdf_atom_count_ = 1;
   int rdf_N_;
@@ -89,13 +97,11 @@ private:
   std::vector<double> rdf_;
 
   GPU_Vector<double> rdf_g_;
-  GPU_Exclusive_Scan cell_scan_;
-  GPU_Vector<int> cell_count_;
-  GPU_Vector<int> cell_count_sum_;
-  GPU_Vector<int> cell_contents_;
 
   // Core function to calculate angular-dependent RDF
   void find_angular_rdf(
+    int num_centers,
+    const int* centers,
     const int rdf_atom_, // Current atom pair index
     int* atom_id1_,      // Array of first atom type IDs
     int* atom_id2_,      // Array of second atom type IDs
@@ -107,17 +113,10 @@ private:
     Box& box,                                    // Simulation box
     const GPU_Vector<int>& type,                 // Atom types
     const GPU_Vector<double>& position_per_atom, // Atom positions
-    GPU_Vector<int>& cell_count,
-    GPU_Vector<int>& cell_count_sum,
-    GPU_Vector<int>& cell_contents,
-    int num_bins_0,
-    int num_bins_1,
-    int num_bins_2,
-    const double rc_inv_cell_list, // Inverse of cell list cutoff
-    GPU_Vector<double>& rdf_g_,    // RDF results
-    const int rdf_r_bins_,         // Number of radial bins
-    const int rdf_theta_bins_,     // Number of angular bins
-    const double r_step_,          // Radial step size
-    const double theta_step_       // Angular step size
-  );
+    Pair_Search pairs,
+    GPU_Vector<double>& rdf_g_,
+    const int rdf_r_bins_,
+    const int rdf_theta_bins_,
+    const double r_step_,
+    const double theta_step_);
 };

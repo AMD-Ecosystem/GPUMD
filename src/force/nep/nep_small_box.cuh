@@ -14,7 +14,7 @@
 */
 
 #include "model/box.cuh"
-#include "nep.cuh"
+#include "nep_model.cuh"
 #include "utilities/common.cuh"
 #include "utilities/error.cuh"
 #include "utilities/gpu_macro.cuh"
@@ -23,8 +23,8 @@
 template <bool use_temperature>
 static __global__ void find_descriptor_small_box(
   const float temperature,
-  NEP::ParaMB paramb,
-  NEP::ANN annmb,
+  NEP_Model::ParaMB paramb,
+  NEP_Model::ANN annmb,
   const int N,
   const int* g_NN_radial,
   const int* g_NL_radial,
@@ -57,7 +57,7 @@ static __global__ void find_descriptor_small_box(
       int t2 = g_type[n2];
       float rc = (paramb.rc_radial[t1] + paramb.rc_radial[t2]) * 0.5f;
       float rcinv = 1.0f / rc;
-      find_fc(rc, rcinv, d12, fc12);
+      find_fc(rc, rcinv, d12, fc12, paramb.smooth_cutoff);
       float fn12[MAX_NUM_N];
       find_fn(paramb.basis_size_radial, rcinv, d12, fc12, fn12);
       for (int n = 0; n <= paramb.n_max_radial; ++n) {
@@ -83,7 +83,7 @@ static __global__ void find_descriptor_small_box(
         int t2 = g_type[n2];
         float rc = (paramb.rc_angular[t1] + paramb.rc_angular[t2]) * 0.5f;
         float rcinv = 1.0f / rc;
-        find_fc(rc, rcinv, d12, fc12);
+        find_fc(rc, rcinv, d12, fc12, paramb.smooth_cutoff);
         float fn12[MAX_NUM_N];
         find_fn(paramb.basis_size_angular, rcinv, d12, fc12, fn12);
         float gn12 = 0.0f;
@@ -139,8 +139,8 @@ static __global__ void find_descriptor_small_box(
 }
 
 static __global__ void find_force_radial_small_box(
-  NEP::ParaMB paramb,
-  NEP::ANN annmb,
+  NEP_Model::ParaMB paramb,
+  NEP_Model::ANN annmb,
   const int N,
   const int* g_NN,
   const int* g_NL,
@@ -168,7 +168,7 @@ static __global__ void find_force_radial_small_box(
       float fc12, fcp12;
       float rc = (paramb.rc_radial[t1] + paramb.rc_radial[t2]) * 0.5f;
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb.smooth_cutoff);
       float fn12[MAX_NUM_N];
       float fnp12[MAX_NUM_N];
       find_fn_and_fnp(paramb.basis_size_radial, rcinv, d12, fc12, fcp12, fn12, fnp12);
@@ -226,8 +226,8 @@ static __global__ void find_force_radial_small_box(
 }
 
 static __global__ void find_force_angular_small_box(
-  NEP::ParaMB paramb,
-  NEP::ANN annmb,
+  NEP_Model::ParaMB paramb,
+  NEP_Model::ANN annmb,
   const int N,
   const int* g_NN_angular,
   const int* g_NL_angular,
@@ -269,7 +269,7 @@ static __global__ void find_force_angular_small_box(
       int t2 = g_type[n2];
       float rc = (paramb.rc_angular[t1] + paramb.rc_angular[t2]) * 0.5f;
       float rcinv = 1.0f / rc;
-      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12);
+      find_fc_and_fcp(rc, rcinv, d12, fc12, fcp12, paramb.smooth_cutoff);
       float fn12[MAX_NUM_N];
       float fnp12[MAX_NUM_N];
       find_fn_and_fnp(paramb.basis_size_angular, rcinv, d12, fc12, fcp12, fn12, fnp12);
@@ -348,9 +348,9 @@ static __global__ void find_force_angular_small_box(
 }
 
 static __global__ void find_force_ZBL_small_box(
-  NEP::ParaMB paramb,
+  NEP_Model::ParaMB paramb,
   const int N,
-  const NEP::ZBL zbl,
+  const NEP_Model::ZBL zbl,
   const int* g_NN,
   const int* g_NL,
   const int* __restrict__ g_type,
@@ -394,7 +394,7 @@ static __global__ void find_force_ZBL_small_box(
         for (int i = 0; i < 10; ++i) {
           ZBL_para[i] = zbl.para[10 * zbl_index + i];
         }
-        find_f_and_fp_zbl(ZBL_para, zizj, a_inv, d12, d12inv, f, fp);
+        find_f_and_fp_zbl(ZBL_para, zizj, a_inv, d12, d12inv, f, fp, paramb.smooth_cutoff);
       } else {
         float rc_inner = zbl.rc_inner;
         float rc_outer = zbl.rc_outer;
@@ -405,7 +405,8 @@ static __global__ void find_force_ZBL_small_box(
             rc_outer);
           rc_inner = 0.0f;
         }
-        find_f_and_fp_zbl(zizj, a_inv, rc_inner, rc_outer, d12, d12inv, f, fp);
+        find_f_and_fp_zbl(
+          zizj, a_inv, rc_inner, rc_outer, d12, d12inv, f, fp, paramb.smooth_cutoff);
       }
       float f2 = fp * d12inv * 0.5f;
       float f12[3] = {r12[0] * f2, r12[1] * f2, r12[2] * f2};

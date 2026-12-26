@@ -15,9 +15,10 @@
 
 #pragma once
 
+#include "force/force_domain.cuh"
 #include "model/box.cuh"
 #include "model/group.cuh"
-#include "potential.cuh"
+#include "single_potential.cuh"
 #ifdef GPUMD_WPE_ENABLED
 #include "wpe_stage.cuh"
 #endif
@@ -31,11 +32,20 @@ class RunInput;
 class Spin_Runtime;
 class Atom;
 
+class NeighborManager;
+
 class Force
 {
 public:
   Force(void);
   ~Force();
+
+  void request_neighbors(double cutoff);
+  Candidate_List sampled_neighbors(double cutoff) const
+  {
+    return cutoff <= request_.coverage ? request_.list : Candidate_List{};
+  }
+  Candidate_List requested_neighbors() const { return request_.list; }
 
   void parse_potential(
     const std::vector<std::string>& tokens, const Box& box, Atom& atom, const RunInput& run_input);
@@ -60,58 +70,39 @@ public:
     const Box& box,
     const GPU_Vector<double>& position,
     GPU_Vector<double>& wrapped_position,
-    int* position_image = nullptr) const;
+    int* position_image = nullptr,
+    gpuStream_t stream = nullptr) const;
 
 #ifdef GPUMD_WPE_ENABLED
   void wpe_process_command(const std::vector<std::string>& tokens, int current_number_of_atoms);
 #endif
 
-  bool supports_analytic_hessian() const
-  {
-    return potentials_.size() == 1 && single_gpu_nep_ &&
-           !potentials_.front()->is_temperature_dependent();
-  }
   void set_temperature_range(
     const double temperature1, const double temperature2, const int number_of_steps);
   void advance_temperature();
   double get_temperature() const { return temperature_; }
   int get_number_of_potentials() const;
-#ifndef GPUMD_WPE_ENABLED
   bool is_short_range_nep() const { return is_short_range_nep_; }
-#endif
   Potential& get_potential(const int index);
 
 private:
+  Neighbor_Request request_;
+  std::unique_ptr<NeighborManager> fallback_;
+  void complete_neighbors(Box& box, int n, const GPU_Vector<double>& position);
   enum class PotentialMode { Unspecified, Sum, Average };
   PotentialMode potential_mode_ = PotentialMode::Unspecified;
 
 #ifdef GPUMD_WPE_ENABLED
   WpeGpumdStageState wpe_stage_state_;
 #endif
-  std::unique_ptr<Potential> create_nep_potential(
-    const std::vector<std::string>& tokens,
-    const std::string& model,
-    const int number_of_atoms,
-    const RunInput& run_input);
-  std::unique_ptr<Potential> create_non_nep_potential(
-    const std::vector<std::string>& tokens,
-    FILE* fid_potential,
-    char* potential_name,
-    const int num_types,
-    const Box& box,
-    Atom& atom,
-    const RunInput& run_input);
-
   double temperature_ = 0;
   double delta_T_ = 0;
   std::vector<std::unique_ptr<Potential>> potentials_;
   std::unique_ptr<Spin_Runtime> spin_runtime_;
   bool is_fcp_ = false;
   bool has_non_nep_ = false;
-  bool single_gpu_nep_ = false;
   bool is_short_range_nep_ = false;
 
-  int get_number_of_types(FILE* fid_potential);
   void prepare_compute(
     const int number_of_atoms,
     Box& box,
@@ -120,13 +111,11 @@ private:
     GPU_Vector<double>& force_per_atom,
     GPU_Vector<double>& virial_per_atom,
     int* position_image);
-  void compute_potentials(
-    const int number_of_atoms,
-    Box& box,
-    GPU_Vector<double>& position_per_atom,
-    GPU_Vector<int>& type,
-    const std::vector<Group>& group,
-    GPU_Vector<double>& potential_per_atom,
-    GPU_Vector<double>& force_per_atom,
-    GPU_Vector<double>& virial_per_atom);
+  void average_properties(
+    int n,
+    GPU_Vector<double>& potential,
+    GPU_Vector<double>& force,
+    GPU_Vector<double>& virial,
+    gpuStream_t stream);
+  void compute_potentials(Force_Input input);
 };

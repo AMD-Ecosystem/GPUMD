@@ -113,22 +113,18 @@ use ``CUDA_VISIBLE_DEVICES`` to select a subset, for example::
   CUDA_VISIBLE_DEVICES=0 nep
   CUDA_VISIBLE_DEVICES=0,1 nep
 
-The ``gpumd`` executable also uses all visible GPUs when running standard NEP
-or temperature-dependent NEP models, and ``nep_spin`` spin models.
-For example::
+For ordinary molecular dynamics, ``gpumd`` uses the first GPU visible to
+the process. On CUDA systems, select a GPU with ``CUDA_VISIBLE_DEVICES``::
 
-  CUDA_VISIBLE_DEVICES=0,1 gpumd
+  CUDA_VISIBLE_DEVICES=0 gpumd
 
-For ordinary MD, charge NEP models currently use the single-GPU implementation in ``gpumd``.
-For replica dynamics, :ref:`multi_replica <kw_multi_replica>` assigns complete replicas of an energy NEP or charge NEP system to the visible GPUs.
+For replica dynamics, :ref:`multi_replica <kw_multi_replica>` assigns complete
+replicas of an energy NEP or charge NEP system to the visible GPUs.
 On managed clusters, request GPUs through the scheduler and use the device
 visibility configured by the scheduler.
 
 For multi-GPU runs, GPUs with similar performance are recommended because
-synchronization can cause faster devices to wait for slower ones. For NEP
-molecular dynamics, GPUMD chooses the spatial partition direction automatically.
-The optional manual ``x``, ``y``, or ``z`` partition direction is documented
-with the :ref:`potential keyword <kw_potential>`.
+synchronization can cause faster devices to wait for slower ones.
 
 GNEP setup
 ==========
@@ -181,6 +177,18 @@ The default ``lambda_f`` is 2.0.
 * ``epoch`` sets the number of passes through the training set.
 * ``seed`` is an optional non-negative integer controlling parameter initialization and data shuffling.
   Without an explicit seed, data shuffling can differ between runs.
+
+GNEP computes each descriptor's range over the entire training set, including all GPUs.
+It uses a scale of one for constant or numerically unresolved channels, which can occur for isolated atoms or symmetric cells.
+The threshold is 64 times single-precision machine epsilon times the larger of one and the maximum absolute descriptor value.
+All other channels use the reciprocal of their range.
+
+GNEP writes :ref:`nep_txt` and periodic model snapshots in ``format_version 1``.
+Use ``potential nep.txt`` in ``run.in`` to run GPUMD directly with the trained model.
+Training requires ``l_max`` from 2 to 8 and an angular cutoff of at least 3 Angstrom for each element.
+For ``prediction 1``, keep the same element order, descriptors, network size and ZBL settings as in training.
+GNEP can still read its older ``nep5`` and ``nep5_zbl`` files for prediction.
+The optimizer restart file ``gnep.restart`` retains its original layout.
 
 Run ``gnep`` from the directory containing the input files, using its full path or adding its directory to ``PATH``.
 GNEP uses all visible GPUs on one node. On CUDA systems, select them with ``CUDA_VISIBLE_DEVICES``, for example::

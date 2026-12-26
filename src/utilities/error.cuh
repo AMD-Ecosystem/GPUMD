@@ -33,6 +33,19 @@
     }                                                                                              \
   } while (0)
 
+#define CHECK_BLAS(call)                                                                           \
+  do {                                                                                             \
+    const gpublasStatus_t error_code = call;                                                       \
+    if (error_code != GPUBLAS_STATUS_SUCCESS) {                                                    \
+      fprintf(stderr, "GPU BLAS Error:\n");                                                        \
+      fprintf(stderr, "    File:       %s\n", __FILE__);                                           \
+      fprintf(stderr, "    Line:       %d\n", __LINE__);                                           \
+      fprintf(stderr, "    Error code: %d\n", error_code);                                         \
+      fprintf(stderr, "    Call:       %s\n", #call);                                              \
+      exit(1);                                                                                     \
+    }                                                                                              \
+  } while (0)
+
 #define PRINT_SCANF_ERROR(count, n, text)                                                          \
   do {                                                                                             \
     if (count != n) {                                                                              \
@@ -78,6 +91,7 @@
 void print_line_1(void);
 void print_line_2(void);
 FILE* my_fopen(const char* filename, const char* mode);
+void convert_to_lowercase(std::string& text);
 std::vector<std::string> get_tokens(const std::string& line);
 std::vector<std::string> get_tokens(std::istream& input);
 std::vector<std::string> get_tokens_without_comments(const std::string& line);

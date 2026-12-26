@@ -16,10 +16,14 @@
 #pragma once
 #include "force/force.cuh"
 #include "model/atom.cuh"
+#include "model/atom_state.cuh"
 #include "model/box.cuh"
 #include "model/group.cuh"
+#include "model/local_atoms.cuh"
 #include "thermo.cuh"
 #include "utilities/gpu_vector.cuh"
+#include <algorithm>
+#include <string>
 #include <vector>
 
 #define NOSE_HOOVER_CHAIN_LENGTH 4
@@ -77,9 +81,15 @@ inline bool is_pimd(const EnsembleType type)
   return type == EnsembleType::RPMD || type == EnsembleType::TRPMD || type == EnsembleType::PIMD;
 }
 
+class Langevin_State;
+
 class Ensemble
 {
 public:
+  bool publish_thermo = true;
+  double* thermo_sample = nullptr;
+
+  virtual double neighbor_cutoff() const { return 0.0; }
   Ensemble(void);
   virtual ~Ensemble(void);
 
@@ -129,7 +139,11 @@ public:
     const double volume,
     const std::vector<Group>& group,
     const Atom& atom,
-    GPU_Vector<double>& thermo);
+    GPU_Vector<double>& thermo,
+    double* host = nullptr,
+    int count = 8,
+    const GPU_Vector<double>* virial = nullptr,
+    bool feedback_only = false);
 
   void find_thermo(
     const double volume,
@@ -138,7 +152,8 @@ public:
     const GPU_Vector<double>& potential_per_atom,
     const GPU_Vector<double>& velocity_per_atom,
     const GPU_Vector<double>& virial_per_atom,
-    GPU_Vector<double>& thermo);
+    GPU_Vector<double>& thermo,
+    int properties = 8);
 
   // The atoms that the temperature counts: all atoms except those of the fixed and move groups.
   int get_number_of_atoms_for_temperature(
@@ -151,7 +166,7 @@ public:
   int move_group = -1;  // ID of the group in which the atoms will move with a constant velocity
   int fixed_grouping_method = 0;
   int move_grouping_method = 0;
-  double move_velocity[3];
+  double move_velocity[3] = {};
   double temperature; // target temperature at a specific time
   double delta_temperature;
   double target_pressure[6];
@@ -170,17 +185,41 @@ public:
   std::vector<double> energy_transferred_n; // energy transferred from system to multiple heat baths
 
 protected:
-  // Reusable workspaces for local heat baths. The kinetic-energy arrays
-  // contain twice the physical kinetic energy.
-  std::vector<double> group_kinetic_energy_cpu_;
-  GPU_Vector<double> group_com_velocity_x_;
-  GPU_Vector<double> group_com_velocity_y_;
-  GPU_Vector<double> group_com_velocity_z_;
-  GPU_Vector<double> group_kinetic_energy_;
+  int local_count() const { return 1; }
+
+  Local_Atom_Range get_local_atoms(Atom& atom, gpuStream_t stream = nullptr) const
+  {
+    return make_atom_range(atom, stream);
+  }
+
+  void initialize_lattice(Ensemble& lattice) const;
+  void update_unwrapped_position(Atom& atom, const Box& box);
+  void parse_temperature(const std::vector<std::string>& tokens, double& initial, double& final);
+  void parse_heat_temperature(const std::vector<std::string>& tokens);
+  void parse_heat_groups(const std::vector<std::string>& tokens, const std::vector<Group>& group);
+  void parse_pressure(const std::vector<std::string>& tokens, const Box& box, double final);
+
+  void apply_langevin_groups(
+    Atom& atom,
+    const Group& group,
+    int count,
+    Langevin_State* states,
+    const int* labels,
+    const double* c1,
+    const double* c2,
+    double* transferred,
+    const int* active = nullptr);
+
+  void scale_bath_groups(Atom& atom, const std::vector<Group>& groups, const double* factors);
+  std::vector<int> bath_labels_;
+  std::vector<GPU_Vector<int>> local_bath_labels_, langevin_labels_;
+  std::vector<double> group_moments_;
+  std::vector<GPU_Vector<double>> local_moments_;
+  std::vector<GPU_Vector<double>> langevin_energy_;
+  std::vector<double> langevin_totals_;
   Thermo thermo_;
 
-  void initialize_group_kinetic_energy_workspace(const int number_of_groups);
-  void initialize_group_com_velocity_workspace(const int number_of_groups);
+  void initialize_baths(Atom& atom, const std::vector<int>& labels);
 
   void velocity_verlet(
     const bool is_step1,
@@ -189,32 +228,22 @@ protected:
     Atom& atom,
     const gpuStream_t stream = nullptr);
 
-#ifdef USE_NEPCG
-  void velocity_verlet_cg(
-    const bool is_step1, const double time_step, const std::vector<Group>& group, Atom& atom);
-#endif
-
   void velocity_verlet_v(const double time_step, const std::vector<Group>& group, Atom& atom);
   void velocity_verlet_x(const double time_step, const std::vector<Group>& group, Atom& atom);
 
-  void scale_velocity_global(const double factor, GPU_Vector<double>& velocity_per_atom);
+  void scale_positions_npt(Atom& atom, const double* factors);
 
-  void find_vc_and_ke(
+  const double* temperature_for_scaling(
+    double volume,
     const std::vector<Group>& group,
-    const GPU_Vector<double>& mass,
-    const GPU_Vector<double>& velocity_per_atom,
-    double* vcx,
-    double* vcy,
-    double* vcz,
-    double* ke);
+    const Atom& atom,
+    GPU_Vector<double>& thermo,
+    double* host,
+    int count);
+  void scale_velocity_global(const double factor, Atom& atom);
 
-  void scale_velocity_local(
-    const double factor_1,
-    const double factor_2,
-    const double* vcx,
-    const double* vcy,
-    const double* vcz,
-    const double* ke,
-    const std::vector<Group>& group,
-    GPU_Vector<double>& velocity_per_atom);
+  const double* find_bath_kinetic_energies(const std::vector<Group>& group, Atom& atom);
+
+  void
+  scale_velocity_local(double first, double second, const std::vector<Group>& group, Atom& atom);
 };

@@ -20,13 +20,15 @@ Major contributors:
   Chengbing Chen: Initial implementation.
 ------------------------------------------------------------------------------*/
 
+#include "force/single_potential.cuh"
 #include "integrate/spin/spin_ensemble.cuh"
 #include "nep_spin.cuh"
-#include "nep_spin_multigpu.cuh"
 #include "runtime.cuh"
 #include "utilities/error.cuh"
 #include "utilities/run_input.cuh"
+#include <climits>
 #include <cmath>
+#include <fstream>
 
 Spin_Runtime::Spin_Runtime(const RunInput& input)
 {
@@ -92,56 +94,79 @@ void Spin_Runtime::initialize(Atom& atom) const
         PRINT_INPUT_ERROR("Active spin components must be finite.");
     }
   }
-  atom.spin_per_atom.copy_from_host(atom.cpu_spin_per_atom.data());
-  atom.spin_velocity_per_atom.copy_from_host(atom.cpu_spin_velocity_per_atom.data());
+}
+
+NEP_Spin_Model_File Spin_Runtime::read_model(const std::string& filename)
+{
+  std::ifstream input(filename);
+  NEP_Spin_Model_File file;
+  std::string error;
+  if (!file.read(input, error))
+    PRINT_INPUT_ERROR(error.c_str());
+  return file;
 }
 
 std::unique_ptr<Potential>
-Spin_Runtime::create_potential(const std::vector<std::string>& tokens, int atoms)
+Spin_Runtime::create_potential(const NEP_Spin_Model_File& file, int atoms)
 {
-  int direction = -1;
-  if (tokens.size() == 3) {
-    if (tokens[2] == "x")
-      direction = 0;
-    else if (tokens[2] == "y")
-      direction = 1;
-    else if (tokens[2] == "z")
-      direction = 2;
-    else
-      PRINT_INPUT_ERROR("partition direction for multi-GPU NEP can only be x or y or z.");
-  }
-  int devices;
-  CHECK(gpuGetDeviceCount(&devices));
-  if (devices == 1) {
-    std::unique_ptr<NEP_Spin> potential(new NEP_Spin(tokens[1].c_str(), atoms));
-    types_ = potential->spin_types();
-    return std::unique_ptr<Potential>(std::move(potential));
-  }
-  std::unique_ptr<NEP_Spin_MultiGPU> potential(
-    new NEP_Spin_MultiGPU(devices, tokens[1].c_str(), atoms, direction));
+  auto potential = std::make_unique<NEP_Spin>(file, atoms, true);
+  if (atoms)
+    neighbors_.initialize_auto(potential->rc, atoms);
   types_ = potential->spin_types();
-  return std::unique_ptr<Potential>(std::move(potential));
+  return potential;
 }
 
-void Spin_Runtime::compute(Potential& potential, Box& box, Atom& atom) const
+void Spin_Runtime::compute(Potential& potential, Box& box, Atom& atom, gpuStream_t stream)
 {
-  auto evaluate = [&](auto& model) {
-    model.compute(
-      atom.number_of_atoms,
-      box,
-      atom.type,
-      atom.position_per_atom,
-      atom.spin_per_atom,
-      atom.potential_per_atom,
-      atom.force_per_atom,
-      atom.virial_per_atom,
-      atom.mforce_per_atom);
-  };
-  if (auto* model = dynamic_cast<NEP_Spin*>(&potential)) {
-    evaluate(*model);
-  } else if (auto* model = dynamic_cast<NEP_Spin_MultiGPU*>(&potential)) {
-    evaluate(*model);
-  } else {
+  auto* model = dynamic_cast<NEP_Spin*>(&potential);
+  if (!model)
     PRINT_INPUT_ERROR("Spin runtime requires a NEP_Spin potential.");
+  const int n = atom.number_of_atoms;
+  if (
+    n <= 0 || n > INT_MAX / 9 || neighbors_.get_candidate_stride() != static_cast<size_t>(n) ||
+    atom.type.size() != static_cast<size_t>(n) ||
+    atom.position_per_atom.size() != static_cast<size_t>(3 * n) ||
+    atom.spin_per_atom.size() != static_cast<size_t>(3 * n))
+    PRINT_INPUT_ERROR("NEP_Spin input sizes do not match the initialized atom count.");
+  const auto domain = make_force_domain(
+    n,
+    n,
+    n,
+    box,
+    atom.type,
+    atom.position_per_atom,
+    atom.potential_per_atom,
+    atom.force_per_atom,
+    atom.virial_per_atom,
+    stream);
+  if (box.is_small_box(model->rc + NEIGHBOR_SKIN)) {
+    neighbors_.invalidate();
+    model->compute_small_box(domain, atom.spin_per_atom.data(), atom.mforce_per_atom.data());
+  } else {
+    neighbors_.update(n, box, atom.position_per_atom, stream);
+    model->compute_large_box(
+      domain,
+      candidate_list(neighbors_, n),
+      atom.spin_per_atom.data(),
+      atom.mforce_per_atom.data());
   }
+  model->save_force_snapshot(atom, 0, stream);
+}
+
+void Spin_Potential::save_force_snapshot(Atom& atom, int p, gpuStream_t stream)
+{
+  if (!snapshots_)
+    return;
+  auto& snapshot = (*snapshots_)[p];
+  const size_t n = atom.number_of_atoms;
+  if (snapshot.size() != 16 * n)
+    snapshot.resize_reuse(16 * n);
+  if (n) {
+    atom.force_per_atom.copy_to_device_async(snapshot.data(), stream);
+    atom.mforce_per_atom.copy_to_device_async(snapshot.data() + 3 * n, stream);
+    atom.potential_per_atom.copy_to_device_async(snapshot.data() + 6 * n, stream);
+    atom.virial_per_atom.copy_to_device_async(snapshot.data() + 7 * n, stream);
+  }
+  if (static_cast<size_t>(p) + 1 == snapshots_->size())
+    snapshots_ = nullptr;
 }

@@ -28,7 +28,11 @@ class RunInput;
 class Integrate
 {
 private:
+  void set_target_temperature(int step, int number_of_steps);
   std::unique_ptr<Ensemble> ensemble_;
+  bool thermo_after_step_ = false;
+  bool sample_on_host_ = false;
+  double host_thermo_[8];
 
   EnsembleType type_ = EnsembleType::UNKNOWN;
   int fixed_group_ = -1; // ID of the group in which the atoms will be fixed
@@ -39,7 +43,6 @@ private:
 
   double temperature1_ = 0.0; // target initial temperature for a run
   double temperature2_ = 0.0; // target final temperature for a run
-  double temperature_ = 0.0;  // initial target temperature that parse_ensemble records
   bool has_reference_temperature_ = false;
   int num_target_pressure_components_;
   int deform_x_ = 0;
@@ -54,6 +57,7 @@ private:
 
 public:
   bool has_ensemble() const;
+  double neighbor_cutoff() const { return ensemble_->neighbor_cutoff(); }
   EnsembleType get_type() const;
   int get_fixed_group() const;
   int get_move_group() const;
@@ -62,7 +66,6 @@ public:
   double get_temperature2() const;
   bool has_reference_temperature() const;
   // The initial target temperature that parse_ensemble records from the ensemble.
-  // It stays fixed during the run, and ensembles without a target temperature leave it unchanged.
   double get_temperature() const;
   // The target temperature that the ensemble applies in the current step, ramped from
   // temperature1_ to temperature2_ over the run.
@@ -74,6 +77,7 @@ public:
   int get_number_of_beads() const;
   const double* get_energy_transferred() const;
   const std::vector<double>& get_energy_transferred_n() const;
+  const double* read_thermo(GPU_Vector<double>& thermo, int count = 8, int offset = 0);
   void find_thermo(
     const double volume,
     const std::vector<Group>& group,
@@ -106,7 +110,9 @@ public:
     Box& box,
     Atom& atom,
     GPU_Vector<double>& thermo,
-    Force& force);
+    Force& force,
+    bool sample_thermo = true,
+    bool read_atoms = true);
 
   void parse_ensemble(
     const std::vector<std::string>& tokens,
