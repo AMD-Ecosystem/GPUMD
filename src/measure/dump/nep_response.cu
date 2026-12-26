@@ -498,13 +498,8 @@ static __global__ void find_properties_many_body_response(
       size_t index = static_cast<size_t>(number_of_particles) * i1 + n1;
       int n2 = g_neighbor_list[index];
 
-      double x12double = g_x[n2] - x1;
-      double y12double = g_y[n2] - y1;
-      double z12double = g_z[n2] - z1;
-      apply_mic(box, x12double, y12double, z12double);
-      float x12 = float(x12double);
-      float y12 = float(y12double);
-      float z12 = float(z12double);
+      float x12, y12, z12;
+      apply_mic_and_cast_to_float(box, g_x[n2] - x1, g_y[n2] - y1, g_z[n2] - z1, x12, y12, z12);
 
       float f12x = g_f12x[index];
       float f12y = g_f12y[index];

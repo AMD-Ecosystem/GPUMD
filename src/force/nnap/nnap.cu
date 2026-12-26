@@ -346,8 +346,8 @@ static __global__ void valid_nl_(
     const double z1 = g_z[n1];
 
     for (int i1 = 0; i1 < neighbor_number; ++i1) {
-      int n2 = g_neighbor_list[n1 + number_of_particles * i1];
       const size_t index = n1 + static_cast<size_t>(number_of_particles) * i1;
+      int n2 = g_neighbor_list[index];
       apply_mic_and_cast_to_float(
         box, g_x[n2] - x1, g_y[n2] - y1, g_z[n2] - z1, nl_dx[index], nl_dy[index], nl_dz[index]);
     }
