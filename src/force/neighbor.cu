@@ -607,7 +607,7 @@ void find_neighbor(
 namespace
 {
 
-static __device__ bool moved_beyond_skin(const Box& box, float dx, float dy, float dz, double d2)
+static __device__ bool moved_beyond_skin(const Box& box, double dx, double dy, double dz, double d2)
 {
   apply_mic(box, dx, dy, dz);
   return !(dx * dx + dy * dy + dz * dz < d2);
@@ -674,21 +674,13 @@ __global__ void gpu_check_atom_distance(
   if (n >= N) {
     return;
   }
-  bool moved;
+  double dx = x_new[n] - x_old[n];
+  double dy = y_new[n] - y_old[n];
+  double dz = z_new[n] - z_old[n];
   if (deformed) {
-    double dx = x_new[n] - x_old[n];
-    double dy = y_new[n] - y_old[n];
-    double dz = z_new[n] - z_old[n];
     deformation.subtract(x_old[n], y_old[n], z_old[n], dx, dy, dz);
-    apply_mic(box, dx, dy, dz);
-    moved = !(dx * dx + dy * dy + dz * dz < d2);
-  } else {
-    float dx = x_new[n] - x_old[n];
-    float dy = y_new[n] - y_old[n];
-    float dz = z_new[n] - z_old[n];
-    moved = moved_beyond_skin(box, dx, dy, dz, d2);
   }
-  if (moved) {
+  if (moved_beyond_skin(box, dx, dy, dz, d2)) {
     atomicExch(changed, 1);
   }
 }

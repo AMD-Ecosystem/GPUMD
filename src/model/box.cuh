@@ -135,6 +135,21 @@ inline __host__ __device__ void apply_mic(const Box& box, double& x12, double& y
   }
 }
 
+inline __device__ void apply_mic_and_cast_to_float(
+  const Box& box,
+  double dx,
+  double dy,
+  double dz,
+  float& dx_float,
+  float& dy_float,
+  float& dz_float)
+{
+  apply_mic(box, dx, dy, dz);
+  dx_float = static_cast<float>(dx);
+  dy_float = static_cast<float>(dy);
+  dz_float = static_cast<float>(dz);
+}
+
 inline __host__ __device__ void apply_mic(const Box& box, float& x12, float& y12, float& z12)
 {
   if (box.is_orthogonal) {
