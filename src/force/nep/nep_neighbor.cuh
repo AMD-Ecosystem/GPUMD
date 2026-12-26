@@ -151,7 +151,7 @@ static __global__ void gpu_find_nep_neighbors_large_box(
     float x12 = g_x[n2] - x1;
     float y12 = g_y[n2] - y1;
     float z12 = g_z[n2] - z1;
-    apply_mic(box, x12, y12, z12);
+    apply_mic_for_neighbor(box, x12, y12, z12);
     float d12_square = x12 * x12 + y12 * y12 + z12 * z12;
     const auto cutoff = get_nep_cutoffs(paramb, t1, g_type[n2]);
     if (d12_square >= cutoff.radial * cutoff.radial) {
@@ -226,19 +226,13 @@ static __global__ void gpu_find_nep_neighbors_small_box(
               continue;
             }
 
-            float delta[3];
-            delta[0] = box.float_h[0] * ia + box.float_h[1] * ib + box.float_h[2] * ic;
-            delta[1] = box.float_h[3] * ia + box.float_h[4] * ib + box.float_h[5] * ic;
-            delta[2] = box.float_h[6] * ia + box.float_h[7] * ib + box.float_h[8] * ic;
-
-            float x12 = g_x[n2] - x1 + delta[0];
-            float y12 = g_y[n2] - y1 + delta[1];
-            float z12 = g_z[n2] - z1 + delta[2];
-
-            apply_mic(box, ebox, x12, y12, z12);
-
-            float distance_square = float(x12 * x12 + y12 * y12 + z12 * z12);
-
+            const double dx = box.cpu_h[0] * ia + box.cpu_h[1] * ib + box.cpu_h[2] * ic;
+            const double dy = box.cpu_h[3] * ia + box.cpu_h[4] * ib + box.cpu_h[5] * ic;
+            const double dz = box.cpu_h[6] * ia + box.cpu_h[7] * ib + box.cpu_h[8] * ic;
+            float x12, y12, z12;
+            apply_mic_and_cast_to_float(
+              box, ebox, g_x[n2] - x1 + dx, g_y[n2] - y1 + dy, g_z[n2] - z1 + dz, x12, y12, z12);
+            const float distance_square = x12 * x12 + y12 * y12 + z12 * z12;
             if (distance_square < cutoff.radial * cutoff.radial) {
               if (count_radial < paramb.MN_radial) {
                 const int index = count_radial * N + n1;

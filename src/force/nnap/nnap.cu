@@ -341,20 +341,15 @@ static __global__ void valid_nl_(
   int n1 = blockIdx.x * blockDim.x + threadIdx.x; // particle index
   if (n1 < number_of_particles) {
     int neighbor_number = g_neighbor_number[n1];
-    float x1 = (float)g_x[n1];
-    float y1 = (float)g_y[n1];
-    float z1 = (float)g_z[n1];
+    const double x1 = g_x[n1];
+    const double y1 = g_y[n1];
+    const double z1 = g_z[n1];
 
     for (int i1 = 0; i1 < neighbor_number; ++i1) {
-      int n2 = g_neighbor_list[n1 + number_of_particles * i1];
-      float x12 = (float)g_x[n2] - x1;
-      float y12 = (float)g_y[n2] - y1;
-      float z12 = (float)g_z[n2] - z1;
-      apply_mic(box, x12, y12, z12);
-
-      nl_dx[n1 + number_of_particles * i1] = x12;
-      nl_dy[n1 + number_of_particles * i1] = y12;
-      nl_dz[n1 + number_of_particles * i1] = z12;
+      const size_t index = n1 + static_cast<size_t>(number_of_particles) * i1;
+      int n2 = g_neighbor_list[index];
+      apply_mic_and_cast_to_float(
+        box, g_x[n2] - x1, g_y[n2] - y1, g_z[n2] - z1, nl_dx[index], nl_dy[index], nl_dz[index]);
     }
   }
 }
@@ -362,7 +357,6 @@ static __global__ void valid_nl_(
 static __global__ void find_force_ZBL(
   const int N,
   const NNAP::ZBL zbl,
-  const Box box,
   const int* g_NN,
   const int* g_NL,
   const float* __restrict__ nl_dx,
@@ -390,7 +384,6 @@ static __global__ void find_force_ZBL(
       float x12 = nl_dx[n1 + N * i1];
       float y12 = nl_dy[n1 + N * i1];
       float z12 = nl_dz[n1 + N * i1];
-      apply_mic(box, x12, y12, z12);
       float r12[3] = {x12, y12, z12};
       float d12 = sqrt(r12[0] * r12[0] + r12[1] * r12[1] + r12[2] * r12[2]);
       float d12inv = 1.0f / d12;
@@ -493,7 +486,6 @@ void NNAP::compute(const Force_Input& input)
     find_force_ZBL<<<grid_size, BLOCK_SIZE_NNAP>>>(
       number_of_atoms,
       zbl_,
-      input.box,
       neighbor_.NN.data(),
       neighbor_.NL.data(),
       nl_dx_.data(),

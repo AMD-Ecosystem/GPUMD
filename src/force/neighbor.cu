@@ -224,7 +224,7 @@ static __global__ void gpu_find_neighbor_ON1(
               float x12 = x[n2] - x1;
               float y12 = y[n2] - y1;
               float z12 = z[n2] - z1;
-              apply_mic(box, x12, y12, z12);
+              apply_mic_for_neighbor(box, x12, y12, z12);
               const float d2 = x12 * x12 + y12 * y12 + z12 * z12;
 
               if (d2 < cutoff_square) {
@@ -607,7 +607,7 @@ void find_neighbor(
 namespace
 {
 
-static __device__ bool moved_beyond_skin(const Box& box, float dx, float dy, float dz, double d2)
+static __device__ bool moved_beyond_skin(const Box& box, double dx, double dy, double dz, double d2)
 {
   apply_mic(box, dx, dy, dz);
   return !(dx * dx + dy * dy + dz * dz < d2);
@@ -649,7 +649,7 @@ static __global__ void gpu_update_short_lists(
     float dx = position[j] - x;
     float dy = position[j + stride] - y;
     float dz = position[j + 2 * stride] - z;
-    apply_mic(box, dx, dy, dz);
+    apply_mic_for_neighbor(box, dx, dy, dz);
     if (dx * dx + dy * dy + dz * dz < cutoff_square)
       NL[size_t(count++) * stride + i] = j;
   }
@@ -674,21 +674,13 @@ __global__ void gpu_check_atom_distance(
   if (n >= N) {
     return;
   }
-  bool moved;
+  double dx = x_new[n] - x_old[n];
+  double dy = y_new[n] - y_old[n];
+  double dz = z_new[n] - z_old[n];
   if (deformed) {
-    double dx = x_new[n] - x_old[n];
-    double dy = y_new[n] - y_old[n];
-    double dz = z_new[n] - z_old[n];
     deformation.subtract(x_old[n], y_old[n], z_old[n], dx, dy, dz);
-    apply_mic(box, dx, dy, dz);
-    moved = !(dx * dx + dy * dy + dz * dz < d2);
-  } else {
-    float dx = x_new[n] - x_old[n];
-    float dy = y_new[n] - y_old[n];
-    float dz = z_new[n] - z_old[n];
-    moved = moved_beyond_skin(box, dx, dy, dz, d2);
   }
-  if (moved) {
+  if (moved_beyond_skin(box, dx, dy, dz, d2)) {
     atomicExch(changed, 1);
   }
 }
@@ -744,7 +736,7 @@ __global__ void gpu_find_local_neighbor_from_global(
     float x12 = g_x[n2] - x1;
     float y12 = g_y[n2] - y1;
     float z12 = g_z[n2] - z1;
-    apply_mic(box, x12, y12, z12);
+    apply_mic_for_neighbor(box, x12, y12, z12);
     float d12_square = x12 * x12 + y12 * y12 + z12 * z12;
 
     if (d12_square >= rc_square) {
