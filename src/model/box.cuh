@@ -150,7 +150,8 @@ inline __device__ void apply_mic_and_cast_to_float(
   dz_float = static_cast<float>(dz);
 }
 
-inline __host__ __device__ void apply_mic(const Box& box, float& x12, float& y12, float& z12)
+inline __host__ __device__ void
+apply_mic_for_neighbor(const Box& box, float& x12, float& y12, float& z12)
 {
   if (box.is_orthogonal) {
     float Lx2 = box.float_h[0] * 0.5f;

@@ -151,7 +151,7 @@ static __global__ void gpu_find_nep_neighbors_large_box(
     float x12 = g_x[n2] - x1;
     float y12 = g_y[n2] - y1;
     float z12 = g_z[n2] - z1;
-    apply_mic(box, x12, y12, z12);
+    apply_mic_for_neighbor(box, x12, y12, z12);
     float d12_square = x12 * x12 + y12 * y12 + z12 * z12;
     const auto cutoff = get_nep_cutoffs(paramb, t1, g_type[n2]);
     if (d12_square >= cutoff.radial * cutoff.radial) {

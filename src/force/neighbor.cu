@@ -224,7 +224,7 @@ static __global__ void gpu_find_neighbor_ON1(
               float x12 = x[n2] - x1;
               float y12 = y[n2] - y1;
               float z12 = z[n2] - z1;
-              apply_mic(box, x12, y12, z12);
+              apply_mic_for_neighbor(box, x12, y12, z12);
               const float d2 = x12 * x12 + y12 * y12 + z12 * z12;
 
               if (d2 < cutoff_square) {
@@ -649,7 +649,7 @@ static __global__ void gpu_update_short_lists(
     float dx = position[j] - x;
     float dy = position[j + stride] - y;
     float dz = position[j + 2 * stride] - z;
-    apply_mic(box, dx, dy, dz);
+    apply_mic_for_neighbor(box, dx, dy, dz);
     if (dx * dx + dy * dy + dz * dz < cutoff_square)
       NL[size_t(count++) * stride + i] = j;
   }
@@ -736,7 +736,7 @@ __global__ void gpu_find_local_neighbor_from_global(
     float x12 = g_x[n2] - x1;
     float y12 = g_y[n2] - y1;
     float z12 = g_z[n2] - z1;
-    apply_mic(box, x12, y12, z12);
+    apply_mic_for_neighbor(box, x12, y12, z12);
     float d12_square = x12 * x12 + y12 * y12 + z12 * z12;
 
     if (d12_square >= rc_square) {
